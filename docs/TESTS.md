@@ -5,7 +5,7 @@
 ## 前提と実行
 
 - 本体と同じ Python 環境に pytest を入れ、日本語フォント、FFmpeg と ffprobe を準備する。ソフトウェアの libx264、AAC エンコーダーを使う。
-- GitHub Actions（`.github/workflows/test.yml`）が push(全ブランチ)と PR ごとに windows-latest と ubuntu-latest の両方で Ruff と全テストを実行する。Windows では `windows-lock.txt` のハッシュ固定の wheel を使う。
+- GitHub Actions（`.github/workflows/test.yml`）が push(全ブランチ)と PR ごとに windows-latest と ubuntu-latest の両方で Ruff と全テストを実行する。Windows では `windows-lock.txt` のハッシュ固定の wheel と、バージョンを固定した FFmpeg（Chocolatey の 9.1.0）を使う。Ubuntu は runner の FFmpeg を使い、7.1 より古ければ失敗にする。
 - プロジェクトのルートで `python -m pytest -q` を実行する。テスト用の素材と出力は pytest の一時ディレクトリ内に生成する。既存のユーザー素材、ネットワーク、楽曲は使用しない。
 - 画面テストは Qt の offscreen モードと QTest を使う。ファイル選択や確認はテスト用に応答を与え、編集やエンコードには実装本体を使う。OS 固有のダイアログや実際の音の確認は Windows で別途行う。
 

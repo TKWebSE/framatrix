@@ -377,3 +377,39 @@ def test_paused_seeks_probe_each_source_once(app, still, monkeypatch):
     assert len(calls) == 2
     render(p, still.with_name("out.mp4"), width=160)  # Export always probes again.
     assert len(calls) == 3
+
+
+def test_missing_and_detached_sources_are_named(app, tmp_path, still, monkeypatch):
+    # Issues #27 and #28: say which source cannot be opened, not an OS error text.
+    from fmx import storage
+
+    other = tmp_path / "別の素材.png"
+    other.write_bytes(still.read_bytes())
+    p = Project(width=320, height=180, assets=[import_asset(still), import_asset(other)])
+    p.tracks[1].clips.append(Clip(asset=0, length=30))
+    p.tracks[2].clips.append(Clip(asset=1, length=30))
+    frame(p, 5, width=160)  # Fill the probe cache first.
+    moved = still.rename(still.with_name("移動した.png"))
+    with pytest.raises(ValueError, match="素材が見つかりません") as error:
+        frame(p, 5, width=160)
+    assert still.name in str(error.value) and "Errno" not in str(error.value)
+    with pytest.raises(ValueError, match="素材が見つかりません"):
+        render(p, tmp_path / "out.mp4")
+    moved.rename(still)
+
+    real = storage.check_drive
+    gone = {str(still)}
+
+    def detached(path):
+        if str(path) in gone:
+            raise ValueError("ドライブ D: が見つかりません（外れているか、名前が変わっています）")
+        return real(path)
+
+    monkeypatch.setattr(storage, "check_drive", detached)
+    with pytest.raises(ValueError, match="ドライブ") as error:
+        frame(p, 5, width=160)
+    assert still.name in str(error.value)
+    gone.add(str(other))
+    with pytest.raises(ValueError, match="開けない素材が 2 件") as error:
+        render(p, tmp_path / "out.mp4")
+    assert still.name in str(error.value) and other.name in str(error.value)

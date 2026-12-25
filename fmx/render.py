@@ -4,10 +4,12 @@ import re
 import subprocess
 import tempfile
 import time
+from collections import OrderedDict
 from contextlib import contextmanager
 from copy import deepcopy
+from dataclasses import replace
 from fractions import Fraction
-from threading import Event, Thread
+from threading import Event, Lock, Thread
 
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter, QPainterPath, QPen
@@ -251,7 +253,31 @@ def compositor(p, width=None, cancel=None):
             reader.close()
 
 
+_probes = OrderedDict()
+_probes_lock = Lock()
+
+
+def _probe(path, cached):
+    """Paused seeks reuse ffprobe results while the file keeps its identity, size and time."""
+    if not cached:
+        return media.probe(path)
+    info = storage.local(path).stat()
+    key = (path, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+    with _probes_lock:
+        hit = _probes.get(key)
+        if hit is not None:
+            _probes.move_to_end(key)
+            return replace(hit)
+    asset = media.probe(path)
+    with _probes_lock:
+        _probes[key] = replace(asset)
+        while len(_probes) > 256:
+            _probes.popitem(last=False)
+    return asset
+
+
 def _refresh(p, cancel, index=None):
+    # A still frame (index given) may reuse probes. Export (index None) always probes again.
     used = {
         c.asset
         for t in p.tracks
@@ -261,7 +287,7 @@ def _refresh(p, cancel, index=None):
     }
     for i in used:
         _check(cancel)
-        current = media.probe(p.assets[i].path)
+        current = _probe(p.assets[i].path, cached=index is not None)
         require(current.kind == p.assets[i].kind, "素材の種類が変わりました。再リンクしてください")
         p.assets[i] = current
     validate(p)

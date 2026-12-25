@@ -1,5 +1,6 @@
 """Local paths, strict project schema and transactional writes."""
 
+import errno
 import json
 import os
 import shutil
@@ -166,7 +167,42 @@ def output(project, path, extension, overwrite):
         elif os.name == "nt":
             os.rename(partial, path)  # Windows fails if destination exists.
         else:
-            os.link(partial, path)  # Atomic create-if-absent.
+            _create(partial, path)
+
+
+def _create(partial, path):
+    try:
+        os.link(partial, path)  # Atomic create-if-absent.
+        return
+    except FileExistsError:
+        raise
+    except OSError as error:
+        if error.errno not in (errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EMLINK, errno.ENOSYS):
+            raise
+    _rename_new(partial, path)
+
+
+def _rename_new(partial, path):
+    """Never expose a placeholder or replace a file that appeared during the save."""
+    import ctypes
+    import sys
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    src, dst = os.fsencode(partial), os.fsencode(path)
+    if sys.platform == "linux" and hasattr(libc, "renameat2"):
+        # Both paths are absolute. AT_FDCWD = -100, RENAME_NOREPLACE = 1.
+        rc = libc.renameat2(-100, src, -100, dst, 1)
+    elif sys.platform == "darwin" and hasattr(libc, "renamex_np"):
+        # RENAME_EXCL
+        rc = libc.renamex_np(src, dst, 0x4)
+    else:
+        rc = None
+    if rc == 0:
+        return
+    code = ctypes.get_errno() if rc is not None else errno.ENOTSUP
+    if code in (errno.EINVAL, errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP):
+        raise OSError(code, "安全な新規保存に対応していません。別の保存先を選んでください", path)
+    raise OSError(code, os.strerror(code), path)
 
 
 def save(project, path, overwrite=False):

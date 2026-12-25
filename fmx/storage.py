@@ -70,13 +70,14 @@ def check_drive(path):
     return path
 
 
+def linked(path):
+    """True if the path or any parent is a symbolic link or junction (does not follow them)."""
+    return any(part.is_symlink() or part.is_junction() for part in (*reversed(path.parents), path))
+
+
 def local(value):
     path = check_drive(check_path(value))
-    for part in (*reversed(path.parents), path):
-        require(
-            not part.is_symlink() and not part.is_junction(),
-            "リンクやジャンクションではなく実ファイルを選択してください",
-        )
+    require(not linked(path), "リンクやジャンクションではなく実ファイルを選択してください")
     return path
 
 

@@ -159,21 +159,30 @@ def _create(partial, path):
     except OSError as error:
         if error.errno not in (errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EMLINK, errno.ENOSYS):
             raise
-    # exFAT, FAT32 and some network shares have no hard links: reserve the name, then replace it.
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-    os.close(os.open(path, flags, 0o666))
-    reserved = path.stat()
-    try:
-        unchanged(reserved, path.stat())
-        require(reserved.st_size == 0, "確認後に保存先が変更されました。別名で保存してください")
-        os.replace(partial, path)
-    except BaseException:
-        try:
-            if path.stat().st_size == 0 and os.path.samestat(reserved, path.stat()):
-                path.unlink()
-        except OSError:
-            pass
-        raise
+    _rename_new(partial, path)
+
+
+def _rename_new(partial, path):
+    """Never expose a placeholder or replace a file that appeared during the save."""
+    import ctypes
+    import sys
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    src, dst = os.fsencode(partial), os.fsencode(path)
+    if sys.platform == "linux" and hasattr(libc, "renameat2"):
+        # Both paths are absolute. AT_FDCWD = -100, RENAME_NOREPLACE = 1.
+        rc = libc.renameat2(-100, src, -100, dst, 1)
+    elif sys.platform == "darwin" and hasattr(libc, "renamex_np"):
+        # RENAME_EXCL
+        rc = libc.renamex_np(src, dst, 0x4)
+    else:
+        rc = None
+    if rc == 0:
+        return
+    code = ctypes.get_errno() if rc is not None else errno.ENOTSUP
+    if code in (errno.EINVAL, errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP):
+        raise OSError(code, "安全な新規保存に対応していません。別の保存先を選んでください", path)
+    raise OSError(code, os.strerror(code), path)
 
 
 def save(project, path, overwrite=False):

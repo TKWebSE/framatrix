@@ -1,6 +1,7 @@
 """Japanese inspector and common desktop controls."""
 
 from copy import deepcopy
+from dataclasses import replace
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QImage, QPainter
@@ -22,7 +23,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .model import Key, pose, require
+from .model import Key, pose, require, trim
 
 
 def label(text, name=""):
@@ -252,6 +253,11 @@ class Inspector(QWidget):
             if getattr(value, name) != getattr(c, name):
                 setattr(value, side + "_gain", 0)
                 setattr(value, side + "_max", 1)
+        if 0 < value.length < c.length and any(k.frame >= value.length for k in c.keys):
+            # Shortening by number trims the right edge exactly like dragging it.
+            value.keys = trim(
+                replace(value, length=c.length, keys=c.keys), 0, c.length - value.length, 1
+            ).keys
         n = frame - value.start
         if action != "apply":
             require(0 <= n < value.length, "再生ヘッドをこのクリップ上に移動してください")

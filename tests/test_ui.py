@@ -230,6 +230,27 @@ def select_tab(w, name):
     assert tabs.currentIndex() == index
 
 
+def test_shortening_by_number_trims_keyframes(window, dialogs, monkeypatch, still):
+    from fmx.model import Key
+
+    import_image(window, monkeypatch, still)
+    lane = next(n for n, t in enumerate(window.project.tracks) if t.clips)
+    window.select(lane, 0)
+
+    def keys(p):
+        c = p.tracks[lane].clips[0]
+        c.length = 90
+        c.keys = [Key(10, 0, 0, 1, 1), Key(80, 40, 0, 2, 0.5)]
+
+    assert window.edit(keys, (lane, 0))
+    window.inspector.controls["length"].setValue(60)
+    window.apply_clip("apply")
+    c = window.project.tracks[lane].clips[0]
+    assert not dialogs
+    assert c.length == 60
+    assert [k.frame for k in c.keys] == [10, 59]
+
+
 def test_ui_keyframes_play_pause_and_preview_invalidation(window, dialogs, monkeypatch, still):
     w = window
     w.audio.setMuted(True)  # Exercise the real media player without device playback.

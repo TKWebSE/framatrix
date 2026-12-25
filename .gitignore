@@ -1,0 +1,10 @@
+__pycache__/
+.venv/
+*.py[cod]
+.pytest_cache/
+build/
+dist/
+*.mp4
+*.fmx
+*.log
+.ruff_cache/

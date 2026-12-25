@@ -1,0 +1,98 @@
+"""Use installed local FFmpeg tools. Never interpret filenames as shell code."""
+
+import json
+import os
+import subprocess
+from pathlib import Path
+
+from .model import Asset, number, require
+from .storage import MEDIA, local
+
+FORMATS = (
+    "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,wav,mp3,aac,flac,ogg,png_pipe,jpeg_pipe,webp_pipe,bmp_pipe"
+)
+FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def executable(name):
+    require(name in ("ffmpeg", "ffprobe"))
+    filename = name + (".exe" if os.name == "nt" else "")
+    for directory in os.environ.get("PATH", "").split(os.pathsep):
+        try:
+            folder = local(directory.strip('"'))
+            path = folder / filename
+            if (
+                folder != Path.cwd()
+                and path.is_file()
+                and not path.is_symlink()
+                and os.access(path, os.X_OK)
+            ):
+                return str(path)
+        except (ValueError, OSError):
+            continue
+    raise RuntimeError(f"{filename} が見つかりません。インストールと PATH を確認してください")
+
+
+def input_args(path):
+    path = local(path)
+    require(path.suffix.lower() in MEDIA and path.is_file(), f"素材が見つからないか非対応です: {path.name}")
+    return ["-protocol_whitelist", "file", "-format_whitelist", FORMATS, "-i", str(path)]
+
+
+def run(name, args):
+    cmd = [executable(name), "-v", "error", *args]
+    try:
+        r = subprocess.run(
+            cmd, check=False, stdin=subprocess.DEVNULL, capture_output=True, creationflags=FLAGS, timeout=15
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"{name} が応答しません") from exc
+    if r.returncode:
+        raise ValueError("処理できない素材です。 " + r.stderr.decode("utf-8", "replace")[-400:])
+    return r.stdout
+
+
+def inspect(path):
+    args = [
+        "-show_entries",
+        (
+            "format=duration,format_name:stream=codec_type,codec_name,"
+            "width,height,duration,nb_frames,avg_frame_rate:stream_disposition=attached_pic:"
+            "stream_side_data=rotation"
+        ),
+        "-of",
+        "json",
+        *input_args(path),
+    ]
+    return json.loads(run("ffprobe", args))
+
+
+def probe(path):
+    data = inspect(path)
+    streams = data.get("streams", [])
+    video = next(
+        (
+            s
+            for s in streams
+            if s.get("codec_type") == "video" and not s.get("disposition", {}).get("attached_pic")
+        ),
+        None,
+    )
+    audio = next((s for s in streams if s.get("codec_type") == "audio"), None)
+    require(video or audio, "使用できる映像・音声がありません")
+    fmt = data["format"]
+    image = fmt["format_name"].endswith("_pipe")
+    w, h = (video["width"], video["height"]) if video else (0, 0)
+    if video:
+        number(w, 1, 16384, True)
+        number(h, 1, 16384, True)
+        require(w * h <= 40_000_000, "解像度が大きすぎます")
+        if any(side.get("rotation", 0) % 180 for side in video.get("side_data_list", [])):
+            w, h = h, w
+    duration = 0.0
+    if not image:
+        duration = float((video or audio).get("duration") or fmt.get("duration", 0))
+        number(duration, 1e-6, 7 * 86400)
+    return Asset(
+        str(path), "image" if image else "video" if video else "audio", duration, w, h, bool(audio)
+    )

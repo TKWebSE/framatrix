@@ -1,0 +1,811 @@
+"""Desktop shell. Only immutable history snapshots cross the worker boundary."""
+
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event
+from uuid import uuid4
+
+from PySide6.QtCore import QSignalBlocker, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtGui import QImage, QKeySequence, QShortcut
+from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoSink
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QFileDialog,
+    QLineEdit,
+    QListWidget,
+    QMainWindow,
+    QMessageBox,
+    QProgressBar,
+    QSizePolicy,
+    QSlider,
+    QSplitter,
+    QVBoxLayout,
+    QWidget,
+)
+
+from . import demo, media, render, storage
+from .controls import Inspector, Screen, button, combo, label, row, spin
+from .model import KINDS, TITLES, Clip, History, Project, Track, require, retime, split, trim
+from .style import STYLE
+from .timeline import Timeline, timecode
+
+FILTER = "メディア (" + " ".join("*" + x for x in sorted(storage.MEDIA)) + ")"
+PROJECT = "FRAMATRIX (*.fmx)"
+SIZES = [
+    (1920, 1080),
+    (1280, 720),
+    (1080, 1920),
+    (720, 1280),
+    (1080, 1080),
+    (720, 720),
+    (3840, 2160),
+    (2160, 3840),
+    (640, 360),
+]
+
+
+def panel(*items):
+    w = QWidget()
+    w.setObjectName("panel")
+    layout = QVBoxLayout(w)
+    layout.setContentsMargins(11, 9, 11, 9)
+    layout.setSpacing(8)
+    for item in items:
+        layout.addWidget(item)
+    return w
+
+
+class Worker(QThread):
+    percent = Signal(int)
+
+    def __init__(self, kind, action):
+        super().__init__()
+        self.kind, self.action = kind, action
+        self.stop = Event()
+        self.result = self.error = None
+
+    def run(self):
+        try:
+            self.result = self.action(self.stop, self.percent.emit)
+        except Exception as error:
+            self.error = error
+
+
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.history = History(Project())
+        self.saved, self.path = self.project, None
+        self.lane, self.index = -1, -1
+        self.frame = 0
+        self.job = self.pending = None
+        self.closing = False
+        self.cache = TemporaryDirectory(prefix="framatrix-", ignore_cleanup_errors=True)
+        self.proxy = None
+        self.player = QMediaPlayer(self)
+        self.sink = QVideoSink(self)
+        self.audio = QAudioOutput(self)
+        self.player.setAudioOutput(self.audio)
+        self.player.setVideoSink(self.sink)
+        self.autoplay = False
+        self.player.mediaStatusChanged.connect(self.media_status)
+        self.player.playbackStateChanged.connect(self.play_state)
+        self.player.errorOccurred.connect(self.play_error)
+        self.sink.videoFrameChanged.connect(self.video_frame, Qt.ConnectionType.QueuedConnection)
+        self.timer = QTimer(self)
+        self.timer.setSingleShot(True)
+        self.timer.timeout.connect(self.still)
+        self.setStyleSheet(STYLE)
+        self.resize(1380, 900)
+        self.build()
+        self.refresh()
+
+    @property
+    def project(self):
+        return self.history.project
+
+    @property
+    def current(self):
+        if 0 <= self.lane < len(self.project.tracks):
+            clips = self.project.tracks[self.lane].clips
+            if 0 <= self.index < len(clips):
+                return clips[self.index]
+        return None
+
+    def build(self):
+        self.setCentralWidget(QWidget())
+        shell = QVBoxLayout(self.centralWidget())
+        shell.setContentsMargins(10, 8, 10, 7)
+        shell.setSpacing(7)
+        self.quality = combo(["高画質", "標準画質", "軽量", "ビットレート指定"], "quality")
+        self.bitrate = spin("bitrate", 100, 100000, 500)
+        self.bitrate.setValue(8000)
+        self.bitrate.setSuffix(" kbps")
+        self.bitrate.hide()
+        self.quality.currentIndexChanged.connect(lambda i: self.bitrate.setVisible(i == 3))
+        self.header = row(
+            label(" ▦  FRAMATRIX  ", "logo"),
+            button("新規", "newProject", self.new),
+            button("開く", "openProject", self.open),
+            button("保存", "save", self.save),
+            button("別名で保存", "saveAs", lambda: self.save(True)),
+            button("サンプル", "demo", self.sample, "選択先に編集用の無音サンプルを作成"),
+            None,
+            self.quality,
+            self.bitrate,
+            button("  MP4 書き出し  ", "exportVideo", self.export),
+        )
+        shell.addWidget(self.header)
+        self.main = QSplitter(Qt.Orientation.Vertical)
+        self.main.setChildrenCollapsible(False)
+        self.main.setHandleWidth(8)
+        self.top = QSplitter()
+        self.top.setChildrenCollapsible(False)
+        self.top.setHandleWidth(8)
+        self.top.addWidget(self.library())
+        self.top.addWidget(self.monitor())
+        self.inspector = Inspector()
+        self.inspector.apply.connect(self.apply_clip)
+        self.inspector.seek.connect(self.seek)
+        self.top.addWidget(panel(self.inspector))
+        self.top.setSizes([255, 760, 300])
+        self.main.addWidget(self.top)
+        self.main.addWidget(self.editor())
+        self.main.setSizes([460, 330])
+        shell.addWidget(self.main)
+        self.status = label("素材を取り込んで、タイムラインに配置してください。", "hint")
+        self.status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.peak = label("ピーク   —", "hint")
+        self.progress = QProgressBar()
+        self.progress.setFixedWidth(125)
+        self.stop = button("中止", "cancelJob", self.cancel)
+        self.stop.hide()
+        self.progress.hide()
+        shell.addWidget(row(self.status, self.peak, self.progress, self.stop))
+        for hotkey, action in (
+            ("Ctrl+S", self.save),
+            ("Ctrl+O", self.open),
+            ("Ctrl+N", self.new),
+            ("Ctrl+Z", self.undo),
+            ("Ctrl+Y", self.redo),
+            ("Ctrl+B", self.cut),
+        ):
+            QShortcut(QKeySequence(hotkey), self, activated=lambda fn=action: self.shortcut(fn))
+
+    def shortcut(self, fn):
+        if self.main.isEnabled():
+            fn()
+
+    def library(self):
+        self.assets = QListWidget()
+        self.assets.setObjectName("assets")
+        self.assets.itemDoubleClicked.connect(lambda _: self.add())
+        self.assets.setMinimumSize(185, 75)
+        self.sizes = combo([f"{w} × {h}" for w, h in SIZES], "resolution")
+        self.fps = combo(["24", "25", "30", "50", "60"], "fps")
+        self.background = QLineEdit()
+        self.background.setObjectName("background")
+        self.background.setMaximumWidth(106)
+        self.background.setToolTip("背景色 (#RRGGBB)")
+        self.sizes.activated.connect(lambda _: self.settings())
+        self.fps.activated.connect(lambda _: self.settings())
+        self.background.editingFinished.connect(self.settings)
+        return panel(
+            row(label("素材", "panelTitle"), None, button("＋ 取り込み", "importMedia", self.import_files)),
+            self.assets,
+            row(
+                button("再リンク", "relink", self.relink),
+                button("一覧から外す", "removeMedia", self.remove_asset),
+            ),
+            button("＋ タイムラインに配置", "addClip", self.add),
+            label("プロジェクト", "panelTitle"),
+            row(self.sizes, self.fps, label("fps", "hint")),
+            row(label("背景色", "hint"), None, self.background),
+        )
+
+    def monitor(self):
+        self.screen = Screen()
+        self.preview_size = combo(["低負荷  360p", "標準  540p", "高精細  720p"], "previewSize")
+        self.preview_size.activated.connect(lambda _: self.refresh())
+        self.clock = label("", "clock")
+        self.duration = label("", "hint")
+        self.play_btn = button(" ▶ 再生 ", "play", self.play, "初回は合成プレビューを準備します")
+        return panel(
+            row(label("プレビュー", "panelTitle"), None, self.preview_size),
+            self.screen,
+            row(
+                self.clock,
+                self.duration,
+                None,
+                button("｜◀", "home", lambda: self.seek(0), "先頭"),
+                button("−1", "previous", lambda: self.seek(self.frame - 1), "1フレーム戻る"),
+                self.play_btn,
+                button("+1", "next", lambda: self.seek(self.frame + 1), "1フレーム進む"),
+                button("▶｜", "end", lambda: self.seek(self.project.duration - 1), "終端"),
+            ),
+        )
+
+    def editor(self):
+        self.timeline = Timeline()
+        self.timeline.selected.connect(self.select)
+        self.timeline.toggle.connect(self.toggle_track)
+        self.timeline.seek.connect(self.seek)
+        self.timeline.edited.connect(self.drag)
+        self.undo_btn = button("↶ 戻す", "undo", self.undo)
+        self.redo_btn = button("↷ やり直す", "redo", self.redo)
+        self.position = spin("frame", 0, 5184000)
+        self.position.setMinimumWidth(87)
+        self.position.setSuffix(" f")
+        self.position.valueChanged.connect(self.seek)
+        self.snap = QCheckBox("スナップ")
+        self.snap.setChecked(True)
+        self.snap.toggled.connect(lambda on: setattr(self.timeline, "snapping", on))
+        zoom = QSlider(Qt.Orientation.Horizontal)
+        zoom.setObjectName("zoom")
+        zoom.setRange(-6, 6)
+        zoom.setValue(0)
+        zoom.setFixedWidth(90)
+        zoom.valueChanged.connect(self.zoom)
+        self.kind = combo(list(TITLES.values()), "trackKind")
+        self.kind.setCurrentIndex(2)
+        self.kind.setMaximumWidth(112)
+        return panel(
+            row(
+                self.undo_btn,
+                self.redo_btn,
+                button("＋ 字幕", "addText", lambda: self.add(True)),
+                button("分割", "splitClip", self.cut),
+                button("削除", "deleteClip", self.delete_clip),
+                self.position,
+                self.snap,
+                None,
+                self.kind,
+                button("＋ 追加", "addTrack", self.add_track, "トラックを追加"),
+                button("↑", "trackUp", lambda: self.shift(-1), "選択したトラックを上へ"),
+                button("↓", "trackDown", lambda: self.shift(1), "選択したトラックを下へ"),
+                button("− 削除", "removeTrack", self.drop_track, "選択したトラックを削除"),
+                label("  −", "hint"),
+                zoom,
+                label("＋", "hint"),
+            ),
+            self.timeline,
+        )
+
+    def zoom(self, power):
+        self.timeline.zoom = 3 * 2 ** (power * 0.75)
+        self.timeline.bounds()
+        self.timeline.follow(self.frame)
+
+    def message(self, text):
+        self.status.setText(text)
+        self.status.setToolTip(text.replace("<", "＜"))
+
+    def warn(self, error):
+        text = str(error).replace("<", "＜")
+        self.message(text)
+        QMessageBox.warning(self, "FRAMATRIX", text)
+
+    def ask(self, text):
+        return (
+            QMessageBox.question(
+                self,
+                "FRAMATRIX",
+                text.replace("<", "＜"),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            == QMessageBox.StandardButton.Yes
+        )
+
+    def discard(self):
+        return self.project == self.saved or self.ask("未保存の変更を破棄しますか？")
+
+    def update_title(self):
+        name = self.path.name if self.path else "新規プロジェクト"
+        self.setWindowTitle(("● " if self.project != self.saved else "") + name + "   —   FRAMATRIX")
+
+    def replace(self, p, path=None):
+        revision = path.stat() if path else None
+        self.history = History(p)
+        self.path, self.saved = path, p
+        self.file_revision = revision
+        self.lane, self.index = -1, -1
+        self.frame = 0
+        self.refresh()
+        self.message("プロジェクトを開きました" if path else "新しいプロジェクトを作成しました")
+
+    def sample(self):
+        if not self.discard():
+            return
+        folder = QFileDialog.getExistingDirectory(self, "30秒の無音サンプルを作る場所を選択")
+        if folder:
+            try:
+                path = demo.create(folder)
+                self.replace(storage.load(path), path)
+                self.seek(106)
+                self.select(0, 0)
+                self.message(f"サンプルを作成しました   {path}")
+            except (OSError, ValueError) as e:
+                self.warn(e)
+
+    def new(self):
+        if self.discard():
+            self.replace(Project())
+
+    def open(self):
+        if not self.discard():
+            return
+        path, _ = QFileDialog.getOpenFileName(self, "プロジェクトを開く", "", PROJECT)
+        if path:
+            try:
+                self.replace(storage.load(path), Path(path))
+            except (ValueError, OSError) as e:
+                self.warn(e)
+
+    def destination(self, title, pattern, ext):
+        name, _ = QFileDialog.getSaveFileName(
+            self, title, "", pattern, options=QFileDialog.Option.DontConfirmOverwrite
+        )
+        if not name:
+            return None
+        path = storage.local(name if Path(name).suffix else name + ext)
+        require(path.suffix.lower() == ext, ext + " を指定してください")
+        exists = path.stat() if path.exists() else False
+        if exists and not self.ask(f"既存ファイルを置き換えますか？\n{path}"):
+            return None
+        return path, exists
+
+    def save(self, as_new=False):
+        try:
+            result = (
+                (self.path, self.file_revision)
+                if self.path and not as_new
+                else self.destination("プロジェクトを保存", PROJECT, ".fmx")
+            )
+            if result:
+                path, overwrite = result
+                storage.save(self.project, path, overwrite=overwrite)
+                self.path, self.saved = path, self.project
+                self.file_revision = path.stat()
+                self.update_title()
+                self.message(f"保存しました   {path}")
+        except (ValueError, OSError) as e:
+            self.warn(e)
+
+    def import_files(self):
+        paths, _ = QFileDialog.getOpenFileNames(self, "素材を取り込む", "", FILTER)
+        if paths:
+
+            def inspect(stop, report):
+                assets = []
+                for i, path in enumerate(paths):
+                    if stop.is_set():
+                        raise render.Cancelled()
+                    assets.append(media.probe(path))
+                    report((i + 1) * 100 // len(paths))
+                return assets
+
+            self.launch("取り込み", inspect)
+
+    def relink(self):
+        i = self.assets.currentRow()
+        if i < 0:
+            return self.message("一覧から素材を選択してください")
+        path, _ = QFileDialog.getOpenFileName(self, "素材を再リンク", "", FILTER)
+        if path:
+            self.launch("再リンク", lambda stop, report: (i, media.probe(path)))
+
+    def remove_asset(self):
+        idx = self.assets.currentRow()
+        if idx < 0:
+            return self.message("一覧から素材を選択してください")
+        if not self.ask("素材の参照と使用中のクリップを外しますか？ 元のファイルは残ります。"):
+            return
+
+        def remove(p):
+            p.assets.pop(idx)
+            for track in p.tracks:
+                track.clips = [c for c in track.clips if c.asset != idx]
+                for c in track.clips:
+                    if c.asset is not None and c.asset > idx:
+                        c.asset -= 1
+
+        self.edit(remove, (-1, -1))
+
+    def edit(self, fn, selection=None, head=None):
+        try:
+            self.history.apply(fn)
+        except (ValueError, OSError) as e:
+            self.warn(e)
+            return False
+        if selection is not None:
+            self.lane, self.index = selection
+        if head is not None:
+            self.frame = head
+        self.refresh(selection is not None)
+        return True
+
+    def settings(self):
+        if not self.main.isEnabled():
+            return
+        width, height = map(int, self.sizes.currentText().split(" × "))
+        fps = int(self.fps.currentText())
+        bg = self.background.text()
+        old = self.project
+        if (width, height, fps, bg) == (old.width, old.height, old.fps, old.background):
+            return
+
+        def apply(p):
+            if p.fps != fps:
+                retime(p, fps)
+            factor = min(width / p.width, height / p.height)
+            for t in p.tracks:
+                for c in t.clips:
+                    for k in [c, *c.keys]:
+                        k.x *= width / p.width
+                        k.y *= height / p.height
+                    c.size = min(600, max(6, round(c.size * factor)))
+                    c.outline = min(40, round(c.outline * factor))
+            p.width, p.height, p.background = width, height, bg
+
+        if not self.edit(apply, head=round(self.frame * fps / old.fps)):
+            self.refresh()
+
+    def refresh(self, switch=False):
+        self.invalidate()
+        self.update_title()
+        self.undo_btn.setEnabled(bool(self.history.past))
+        self.redo_btn.setEnabled(bool(self.history.future))
+        p = self.project
+        for w, value in ((self.sizes, f"{p.width} × {p.height}"), (self.fps, str(p.fps))):
+            if w.findText(value) < 0:
+                w.addItem(value)
+            w.setCurrentText(value)
+        self.background.setText(p.background)
+        selected = self.assets.currentRow()
+        self.assets.clear()
+        for a in p.assets:
+            kind = {"video": "映像", "image": "画像", "audio": "音声"}[a.kind]
+            missing = "" if storage.available(a.path) else "⚠ 欠損  "
+            duration = f"   {a.duration:.2f} 秒" if a.duration else ""
+            dims = f"   {a.width}×{a.height}" if a.width else ""
+            self.assets.addItem(f"{missing}{Path(a.path).name}\n{kind}{duration}{dims}")
+        if p.assets:
+            self.assets.setCurrentRow(max(0, min(len(p.assets) - 1, selected)))
+        self.frame = min(max(0, p.duration - 1), self.frame)
+        self.select(self.lane, self.index, switch)
+        self.show_position(self.frame)
+        self.peak.setText("ピーク   —")
+        if not p.duration:
+            self.screen.display(QImage())
+        if p.duration:
+            self.timer.start(75)
+
+    def select(self, lane, index, switch=True):
+        self.lane, self.index = lane, index
+        self.timeline.sync(self.project, lane, index)
+        self.inspector.show_clip(self.current, self.frame, switch=switch)
+        if self.current:
+            self.message(
+                f"選択中    {self.current.start} – {self.current.end} f     "
+                f"{self.current.length / self.project.fps:.3f} 秒"
+            )
+
+    def undo(self):
+        fps = self.project.fps
+        self.history.undo()
+        self.frame = round(self.frame * self.project.fps / fps)
+        self.select(-1, -1)
+        self.refresh()
+
+    def redo(self):
+        fps = self.project.fps
+        self.history.redo()
+        self.frame = round(self.frame * self.project.fps / fps)
+        self.select(-1, -1)
+        self.refresh()
+
+    def add(self, text=False):
+        p = self.project
+        i = self.assets.currentRow()
+        if not text and i < 0:
+            return self.message("先に左の素材を選択してください")
+        kind = "text" if text else p.assets[i].kind
+        default = dict(text="subtitle", video="video", audio="narration", image="overlay")[kind]
+        lane = self.lane
+        if lane < 0 or kind not in KINDS[p.tracks[lane].kind]:
+            lane = next((n for n, t in enumerate(p.tracks) if t.kind == default), -1)
+        if lane < 0:
+            lane = next((n for n, t in enumerate(p.tracks) if kind in KINDS[t.kind]), -1)
+        if lane < 0:
+            return self.message(f"先に「{TITLES[default]}」トラックを追加してください")
+        c = Clip(start=self.frame, length=3 * p.fps)
+        if text:
+            c.text = "字幕を入力"
+            c.size, c.y = max(12, round(min(p.width, p.height) / 15)), p.height * 0.32
+        else:
+            c.asset = i
+            if kind != "image":
+                c.length = int(p.assets[i].duration * p.fps + 1e-6)
+        self.edit(lambda work: work.tracks[lane].clips.append(c), (lane, len(p.tracks[lane].clips)))
+
+    def cut(self):
+        if not self.current:
+            return self.message("分割するクリップを選択してください")
+
+        def operation(p):
+            clips = p.tracks[self.lane].clips
+            c = clips[self.index]
+            clips[self.index : self.index + 1] = split(c, self.frame - c.start, p.fps)
+
+        self.edit(operation, (self.lane, self.index + 1))
+
+    def apply_clip(self, action):
+        def operation(p):
+            clips = p.tracks[self.lane].clips
+            clips[self.index] = self.inspector.read(clips[self.index], self.frame, action)
+
+        self.edit(operation)
+
+    def delete_clip(self):
+        if self.current:
+            self.edit(lambda p: p.tracks[self.lane].clips.pop(self.index), (self.lane, -1))
+
+    def drag(self, lane, index, other, pos, mode):
+        def operation(p):
+            clips = p.tracks[lane].clips
+            c = clips[index]
+            if mode == "move":
+                c.start = pos
+                if lane != other:
+                    p.tracks[other].clips.append(clips.pop(index))
+            else:
+                clips[index] = trim(
+                    c, pos - c.start if mode == "left" else 0, c.end - pos if mode == "right" else 0, p.fps
+                )
+
+        self.edit(operation, (other, index if other == lane else len(self.project.tracks[other].clips)))
+
+    def add_track(self):
+        key = list(TITLES)[self.kind.currentIndex()]
+        n = sum(t.kind == key for t in self.project.tracks) + 1
+        self.edit(lambda p: p.tracks.insert(0, Track(key, f"{TITLES[key]} {n}")), (0, -1))
+
+    def toggle_track(self, lane):
+        self.edit(lambda p: setattr(p.tracks[lane], "muted", not p.tracks[lane].muted))
+
+    def shift(self, delta):
+        to = self.lane + delta
+        if self.lane >= 0 and 0 <= to < len(self.project.tracks):
+            self.edit(lambda p: p.tracks.insert(to, p.tracks.pop(self.lane)), (to, self.index))
+
+    def drop_track(self):
+        if self.lane >= 0 and self.ask("このトラックとクリップを外しますか？"):
+            self.edit(lambda p: p.tracks.pop(self.lane), (-1, -1))
+
+    def prefix_width(self):
+        p = self.project
+        short = [360, 540, 720][self.preview_size.currentIndex()]
+        return min(p.width, 2 * round(short * p.width / min(p.width, p.height) / 2))
+
+    def show_position(self, index):
+        p = self.project
+        self.frame = min(86400 * p.fps - 1, max(0, index))
+        self.timeline.follow(self.frame)
+        with QSignalBlocker(self.position):
+            self.position.setValue(self.frame)
+        self.clock.setText(timecode(self.frame, p.fps))
+        self.duration.setText("/  " + timecode(p.duration, p.fps))
+        if self.current and self.current.keys:
+            self.inspector.update_pose(self.current, self.frame)
+
+    def seek(self, index):
+        self.autoplay = False
+        if self.proxy:
+            self.player.pause()
+        self.show_position(index)
+        # Do not issue a second native seek while the first one is decoding.
+        # Render paused frames exactly, and reposition the player only on play.
+        self.timer.start(75)
+
+    def still(self):
+        if self.closing or self.pending or (self.job and self.job.kind != "静止画"):
+            return
+        p, n, w = self.project, self.frame, self.prefix_width()
+        if n >= p.duration:
+            self.screen.display(QImage())
+            return
+        self.launch("静止画", lambda stop, report: render.frame(p, n, w, stop))
+
+    def invalidate(self):
+        self.timer.stop()
+        self.pending = None
+        if self.job:
+            self.job.stop.set()
+        self.autoplay = False
+        if self.proxy:
+            self.player.stop()
+            self.player.setSource(QUrl())
+            try:
+                self.proxy.unlink(missing_ok=True)
+            except OSError:
+                # A native decoder may hold the file until released. Retry on exit.
+                pass
+            self.proxy = None
+
+    def media_status(self, status):
+        if self.autoplay and status == QMediaPlayer.MediaStatus.LoadedMedia:
+            self.autoplay = False
+            self.start_player()
+
+    def video_frame(self, frame):
+        if self.proxy and frame.isValid():
+            index = round(frame.startTime() * self.project.fps / 1_000_000)
+            if self.player.isPlaying():
+                self.show_position(min(self.project.duration - 1, index))
+            elif index != self.frame:
+                return
+            self.screen.display(frame.toImage())
+
+    def play_state(self, state):
+        self.play_btn.setText(
+            " Ⅱ 停止 " if state == QMediaPlayer.PlaybackState.PlayingState else " ▶ 再生 "
+        )
+
+    def play_error(self, error, text):
+        self.message("再生できませんでした   " + text)
+
+    def play(self):
+        if not self.project.duration:
+            return self.message("クリップを追加してください")
+        if self.player.isPlaying():
+            self.player.pause()
+            return
+        if self.frame >= self.project.duration - 1:
+            self.show_position(0)
+        self.timer.stop()
+        if self.job and self.job.kind == "静止画":
+            self.job.stop.set()
+            self.pending = None
+        if not self.proxy:
+            path = Path(self.cache.name) / (uuid4().hex + ".mp4")
+            p, w = self.project, self.prefix_width()
+            self.launch(
+                "プレビュー生成",
+                lambda stop, report: (
+                    path,
+                    render.render(p, path, cancel=stop, progress=report, crf=24, width=w),
+                ),
+            )
+        else:
+            self.start_player()
+
+    def start_player(self):
+        self.player.setPosition(round(self.frame * 1000 / self.project.fps) + (1 if self.frame else 0))
+        self.player.play()
+
+    def export(self):
+        if not self.project.duration:
+            return self.message("クリップを追加してください")
+        try:
+            result = self.destination("MP4 の書き出し", "動画 (*.mp4)", ".mp4")
+        except (OSError, ValueError) as e:
+            return self.warn(e)
+        if result:
+            path, overwrite = result
+            i = self.quality.currentIndex()
+            crf = [17, 21, 26, 20][i]
+            rate = self.bitrate.value() if i == 3 else 0
+            p = self.project
+            self.launch(
+                "書き出し",
+                lambda stop, report: (
+                    path,
+                    render.render(
+                        p, path, overwrite=overwrite, cancel=stop, progress=report, crf=crf, bitrate=rate
+                    ),
+                ),
+            )
+
+    def busy(self, kind=""):
+        active = bool(kind and kind != "静止画")
+        self.header.setDisabled(active)
+        self.main.setDisabled(active)
+        self.stop.setVisible(active)
+        self.progress.setVisible(active)
+        if active:
+            self.progress.setValue(0)
+            self.message(kind + "中…")
+
+    def launch(self, kind, action):
+        self.timer.stop()
+        if self.job and self.job.kind != "静止画":
+            return
+        self.busy(kind)
+        if kind != "静止画":
+            self.autoplay = False
+            self.player.pause()
+        if self.job:
+            self.pending = kind, action
+            self.job.stop.set()
+            return
+        self.job = Worker(kind, action)
+        self.job.percent.connect(self.progress.setValue)
+        self.job.finished.connect(self.finished)
+        self.job.start()
+
+    def cancel(self):
+        self.pending = None
+        if self.job:
+            self.job.stop.set()
+            self.message("中止しています…")
+
+    def finished(self):
+        job, self.job = self.job, None
+        job.wait()
+        job.deleteLater()
+        if self.closing:
+            return self.close()
+        if self.pending:
+            request, self.pending = self.pending, None
+            return self.launch(*request)
+        self.busy()
+        if isinstance(job.error, render.Cancelled) or (
+            job.stop.is_set() and job.kind in ("静止画", "取り込み", "再リンク")
+        ):
+            if job.kind != "静止画":
+                self.message("中止しました")
+            return
+        if job.error:
+            if job.kind == "静止画":
+                self.screen.display(QImage())
+                self.message(str(job.error))
+            else:
+                self.warn(job.error)
+            return
+        if job.kind == "静止画":
+            self.screen.display(job.result)
+        elif job.kind == "取り込み":
+            if self.edit(lambda p: p.assets.extend(job.result)):
+                self.assets.setCurrentRow(len(self.project.assets) - len(job.result))
+                self.message(f"{len(job.result)}件を取り込みました")
+        elif job.kind == "再リンク":
+            i, a = job.result
+
+            def link(p):
+                require(p.assets[i].kind == a.kind, "同じ種類の素材を選んでください")
+                p.assets[i] = a
+
+            if self.edit(link):
+                self.message("再リンクしました")
+        else:
+            path, peak = job.result
+            self.peak.setText(f"ピーク   {peak:.1f} dBFS" if peak is not None else "ピーク   —")
+            if job.kind == "プレビュー生成":
+                self.proxy = path
+                self.autoplay = True
+                self.message("プレビューの準備ができました")
+                self.player.setSource(QUrl.fromLocalFile(str(path)))
+            else:
+                self.message(f"書き出しました   {path}")
+
+    def closeEvent(self, event):
+        if not self.closing and not self.discard():
+            event.ignore()
+            return
+        if self.job:
+            if self.job.kind != "静止画" and not self.ask("処理を中止して終了しますか？"):
+                event.ignore()
+                return
+        if self.job:  # The confirmation dialog runs a nested Qt event loop.
+            self.closing = True
+            self.cancel()
+            self.timer.stop()
+            self.setDisabled(True)
+            event.ignore()
+            return
+        self.closing = True
+        self.invalidate()
+        self.cache.cleanup()
+        event.accept()

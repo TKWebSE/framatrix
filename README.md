@@ -2,6 +2,12 @@
 
 Windows PCで動画を編集し、素材・音声・字幕を組み合わせて、動画を自由に書き出せる個人用の動画制作アプリ。Frame × Matrix が名称の由来。
 
+## 試用版を起動する
+
+[Windows 11 の準備・操作ガイド](docs/WINDOWS.md) を参照してください。Python 3.12 x64 と FFmpeg / ffprobe を準備し、初回は `setup-windows.cmd`、以降は `FRAMATRIX.cmd` から起動します。上部の「サンプル」で編集可能な30秒の無音作品を作れます。署名なしのソース版です。Windows 実機での確認はこれからです。
+
+[設計と保存形式](docs/DESIGN.md) ・ [テスト仕様](docs/TESTS.md) ・ [レビュー手順](docs/REVIEW.md) ・ [安全性の検査](docs/SECURITY.md) ・ [検証結果と未確認事項](docs/VERIFICATION.md)
+
 ## 1. 開発目的
 
 - Adobe Premiere Pro などの月額契約に依存しない、手元で動作する動画編集環境を作る。

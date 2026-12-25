@@ -62,10 +62,12 @@ def check_drive(path):
     if os.name == "nt":
         import ctypes
 
+        kind = ctypes.windll.kernel32.GetDriveTypeW(path.anchor)
         require(
-            ctypes.windll.kernel32.GetDriveTypeW(path.anchor) in (2, 3, 5, 6),
-            "ローカルドライブを指定してください",
+            kind not in (0, 1),
+            f"ドライブ {path.drive} が見つかりません（外れているか、名前が変わっています）",
         )
+        require(kind in (2, 3, 5, 6), "ローカルドライブを指定してください")
     return path
 
 

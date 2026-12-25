@@ -77,5 +77,5 @@ def test_windows_drive_type_one_only_fails_when_opening_the_file(tmp_path, monke
     p = storage.load(project)
     assert not storage.available(p.assets[0].path)
     History(p).apply(lambda work: setattr(work.tracks[2].clips[0], "length", 20))
-    with pytest.raises(ValueError, match="ローカルドライブ"):
+    with pytest.raises(ValueError, match="が見つかりません"):
         storage.local(p.assets[0].path)

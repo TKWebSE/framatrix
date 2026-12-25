@@ -9,12 +9,16 @@ from PySide6.QtCore import QEvent, QSignalBlocker, Qt, QThread, QTimer, QUrl, Si
 from PySide6.QtGui import QImage, QKeySequence, QShortcut
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoSink
 from PySide6.QtWidgets import (
+    QAbstractSpinBox,
+    QApplication,
     QCheckBox,
+    QComboBox,
     QFileDialog,
     QLineEdit,
     QListWidget,
     QMainWindow,
     QMessageBox,
+    QPlainTextEdit,
     QProgressBar,
     QSizePolicy,
     QSlider,
@@ -69,6 +73,9 @@ class Worker(QThread):
             self.result = self.action(self.stop, self.percent.emit)
         except Exception as error:
             self.error = error
+
+
+TYPING = (QLineEdit, QPlainTextEdit, QAbstractSpinBox, QComboBox)
 
 
 class MainWindow(QMainWindow):
@@ -174,9 +181,40 @@ class MainWindow(QMainWindow):
             ("Ctrl+B", self.cut),
         ):
             QShortcut(QKeySequence(hotkey), self, activated=lambda fn=action: self.shortcut(fn))
+        for hotkey, action, yield_to in (
+            ("Space", self.play, ()),
+            ("Delete", self.delete_clip, (QListWidget,)),  # In the media list it would read as
+            ("Backspace", self.delete_clip, (QListWidget,)),  # "remove this file".
+        ):
+            QShortcut(
+                QKeySequence(hotkey),
+                self,
+                activated=lambda fn=action, also=yield_to: self.single_key(fn, also),
+            )
 
     def shortcut(self, fn):
         if self.main.isEnabled():
+            fn()
+
+    def keyPressEvent(self, event):
+        # Arrow keys arrive here only when the focused widget did not use them, so sliders
+        # and number boxes keep them.
+        steps = {Qt.Key.Key_Left: -1, Qt.Key.Key_Right: 1}
+        if (
+            event.key() in steps
+            and event.modifiers() == Qt.KeyboardModifier.NoModifier
+            and self.main.isEnabled()
+            and not isinstance(QApplication.focusWidget(), TYPING)
+        ):
+            self.seek(self.frame + steps[event.key()])
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def single_key(self, fn, yield_to):
+        # Text and number fields claim Space and Delete before a shortcut sees them. Buttons,
+        # check boxes and lists do not, so Space plays even right after clicking a button.
+        if self.main.isEnabled() and not isinstance(QApplication.focusWidget(), TYPING + yield_to):
             fn()
 
     def library(self):

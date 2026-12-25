@@ -193,6 +193,16 @@ class Timeline(QAbstractScrollArea):
     def lane_at(self, y):
         return (y - self.vertical(0)) // self.row
 
+    def keyPressEvent(self, event):
+        # Let the editor step frames instead of scrolling the viewport by one pixel.
+        if event.modifiers() == Qt.KeyboardModifier.NoModifier and event.key() in (
+            Qt.Key.Key_Left,
+            Qt.Key.Key_Right,
+        ):
+            event.ignore()
+            return
+        super().keyPressEvent(event)
+
     def mousePressEvent(self, e):
         x, y = e.position().toPoint().toTuple()
         lane = self.lane_at(y)

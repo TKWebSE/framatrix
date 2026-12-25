@@ -40,7 +40,8 @@ jobs:
 
       - name: FFmpeg (Windows)
         if: runner.os == 'Windows'
-        run: choco install ffmpeg --no-progress -y
+        # Pinned, so a new FFmpeg release cannot change CI results without a commit.
+        run: choco install ffmpeg --version=9.1.0 --no-progress -y
 
       - name: Python packages (Windows, same hashes as setup-windows.cmd)
         if: runner.os == 'Windows'
@@ -53,8 +54,11 @@ jobs:
         run: python -I -m pip --disable-pip-version-check install -r requirements-dev.txt
 
       - name: Tool check
+        shell: bash
         run: |
-          ffmpeg -version
+          ffmpeg -version | head -1
+          # docs/WINDOWS.md asks for FFmpeg 7.1 or later; fail if a runner image ships older.
+          python -c "import re, subprocess; v = subprocess.run(['ffmpeg', '-version'], capture_output=True, text=True).stdout; m = re.search(r'version n?(\d+)\.(\d+)', v); assert m and (int(m[1]), int(m[2])) >= (7, 1), v.splitlines()[0]"
           python -m fmx.check
 
       - name: Ruff

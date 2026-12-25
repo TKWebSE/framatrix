@@ -271,7 +271,7 @@ def frame(project, index, width=None, cancel=None):
     project = deepcopy(project)
     validate(project)
     _refresh(project, cancel, index)
-    number(index, 0, max(0, project.duration - 1), True)
+    number(index, 0, max(0, project.duration - 1), True, "表示位置", " f")
     with compositor(project, width, cancel) as draw:
         return draw(index)
 
@@ -341,9 +341,9 @@ def render(project, path, *, overwrite=False, cancel=None, progress=None, crf=20
     p = deepcopy(project)
     validate(p)
     require(p.duration, "タイムラインにクリップがありません")
-    number(crf, 0, 51, True)
+    number(crf, 0, 51, True, "画質（CRF）")
     if bitrate != 0:
-        number(bitrate, 100, 100000, True)
+        number(bitrate, 100, 100000, True, "ビットレート", " kbps")
     w, h = dimensions(p, width)
     _check(cancel)
     with storage.output(p, path, ".mp4", overwrite) as partial:

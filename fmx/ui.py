@@ -9,12 +9,16 @@ from PySide6.QtCore import QSignalBlocker, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QImage, QKeySequence, QShortcut
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoSink
 from PySide6.QtWidgets import (
+    QAbstractSpinBox,
+    QApplication,
     QCheckBox,
+    QComboBox,
     QFileDialog,
     QLineEdit,
     QListWidget,
     QMainWindow,
     QMessageBox,
+    QPlainTextEdit,
     QProgressBar,
     QSizePolicy,
     QSlider,
@@ -69,6 +73,9 @@ class Worker(QThread):
             self.result = self.action(self.stop, self.percent.emit)
         except Exception as error:
             self.error = error
+
+
+TYPING = (QLineEdit, QPlainTextEdit, QAbstractSpinBox, QComboBox)
 
 
 class MainWindow(QMainWindow):
@@ -177,6 +184,31 @@ class MainWindow(QMainWindow):
     def shortcut(self, fn):
         if self.main.isEnabled():
             fn()
+
+    def keyPressEvent(self, event):
+        # Single keys arrive here only when the focused widget did not use them, so text
+        # fields, number boxes and sliders keep Space, Delete and the arrow keys.
+        key = event.key()
+        actions = {
+            Qt.Key.Key_Space: self.play,
+            Qt.Key.Key_Delete: self.delete_clip,
+            Qt.Key.Key_Backspace: self.delete_clip,
+            Qt.Key.Key_Left: lambda: self.seek(self.frame - 1),
+            Qt.Key.Key_Right: lambda: self.seek(self.frame + 1),
+        }
+        focus = QApplication.focusWidget()
+        deleting = key in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace)
+        if (
+            key in actions
+            and event.modifiers() == Qt.KeyboardModifier.NoModifier
+            and self.main.isEnabled()
+            and not isinstance(focus, TYPING)
+            and not (deleting and isinstance(focus, QListWidget))  # Reads as "remove this file".
+        ):
+            actions[key]()
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def library(self):
         self.assets = QListWidget()

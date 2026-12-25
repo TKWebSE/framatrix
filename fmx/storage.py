@@ -122,10 +122,31 @@ def unchanged(before, now):
 @contextmanager
 def _scratch(parent):
     folder = Path(mkdtemp(dir=parent, prefix=".fmx-"))
+    _hide(folder)
     try:
         yield folder
     finally:
         _remove(folder)
+
+
+_leftovers = set()
+
+
+def _hide(folder):
+    # Windows shows dot-folders; keep the scratch folder out of the user's file listing.
+    if os.name == "nt":
+        import ctypes
+
+        ctypes.windll.kernel32.SetFileAttributesW(str(folder), 0x2)  # FILE_ATTRIBUTE_HIDDEN
+
+
+def sweep():
+    """Retry scratch folders that were still locked. Returns the ones that remain."""
+    for folder in list(_leftovers):
+        shutil.rmtree(folder, ignore_errors=True)
+        if not folder.exists():
+            _leftovers.discard(folder)
+    return sorted(_leftovers)
 
 
 def _remove(folder):
@@ -142,10 +163,13 @@ def _remove(folder):
                 break
             time.sleep(delay)
     shutil.rmtree(folder, ignore_errors=True)
+    if folder.exists():
+        _leftovers.add(folder)  # Retried before the next write and when the app closes.
 
 
 @contextmanager
 def output(project, path, extension, overwrite):
+    sweep()
     path = _destination(project, path, extension)
     before = None
     if path.exists():

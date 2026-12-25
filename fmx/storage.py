@@ -34,6 +34,7 @@ MAX_BYTES = 16 * 1024 * 1024
 
 
 def check_path(value):
+    """Check only the form of a path. Never touches the drive or the file system."""
     raw = os.fspath(value)
     require(
         isinstance(raw, str) and not raw.startswith(("//", "\\")) and not any(ord(ch) < 32 for ch in raw),
@@ -53,6 +54,12 @@ def check_path(value):
                 and not any(c in part for c in '<>"|?*'),
                 "Windows の予約名は使用できません",
             )
+    return path
+
+
+def check_drive(path):
+    """Reject network and unknown drives. Detached drives fail here, not in validate()."""
+    if os.name == "nt":
         import ctypes
 
         require(
@@ -63,7 +70,7 @@ def check_path(value):
 
 
 def local(value):
-    path = check_path(value)
+    path = check_drive(check_path(value))
     for part in (*reversed(path.parents), path):
         require(
             not part.is_symlink() and not part.is_junction(),
@@ -83,12 +90,18 @@ def _destination(p, path, extension):
     path = local(path)
     require(path.suffix.lower() == extension, f"{extension} ファイルを指定してください")
     for a in p.assets:
-        src = local(a.path)
-        require(
-            path != src and not (path.exists() and src.exists() and path.samefile(src)),
-            "素材ファイルは上書きできません",
-        )
+        src = check_path(a.path)
+        require(path != src and not _same_file(path, src), "素材ファイルは上書きできません")
     return path
+
+
+def _same_file(path, src):
+    # A source on a detached or network drive cannot be the local destination.
+    try:
+        check_drive(src)
+        return path.exists() and src.exists() and path.samefile(src)
+    except (OSError, ValueError):
+        return False
 
 
 def unchanged(before, now):
@@ -193,9 +206,7 @@ def load(path):
                 Track, t, clips=lambda c: _record(Clip, c, keys=lambda k: _record(Key, k))
             ),
         )
-        validate(p)
-        for a in p.assets:
-            local(a.path)
+        validate(p)  # Missing or detached sources open as "missing" and can be relinked.
         return p
     except (TypeError, RecursionError, UnicodeError, json.JSONDecodeError) as e:
         raise ValueError("プロジェクトのデータが不正です") from e

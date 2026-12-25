@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 from threading import Event
 from uuid import uuid4
 
-from PySide6.QtCore import QSignalBlocker, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, QSignalBlocker, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QImage, QKeySequence, QShortcut
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoSink
 from PySide6.QtWidgets import (
@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
 
 from . import demo, media, render, storage
 from .controls import Inspector, Screen, button, combo, label, row, spin
-from .model import KINDS, TITLES, Clip, History, Project, Track, require, retime, split, trim
+from .model import KINDS, TITLES, Clip, History, Project, Track, require, resize, retime, split, trim
 from .style import STYLE
 from .timeline import Timeline, timecode
 
@@ -83,10 +83,12 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.history = History(Project())
         self.saved, self.path = self.project, None
+        self.file_revision = None
         self.lane, self.index = -1, -1
         self.frame = 0
         self.job = self.pending = None
         self.closing = False
+        self.found = {}  # Source path -> usable, so edits do not re-check every file.
         self.cache = TemporaryDirectory(prefix="framatrix-", ignore_cleanup_errors=True)
         self.proxy = None
         self.player = QMediaPlayer(self)
@@ -342,6 +344,7 @@ class MainWindow(QMainWindow):
         self.history = History(p)
         self.path, self.saved = path, p
         self.file_revision = revision
+        self.found.clear()
         self.lane, self.index = -1, -1
         self.frame = 0
         self.refresh()
@@ -471,15 +474,8 @@ class MainWindow(QMainWindow):
         def apply(p):
             if p.fps != fps:
                 retime(p, fps)
-            factor = min(width / p.width, height / p.height)
-            for t in p.tracks:
-                for c in t.clips:
-                    for k in [c, *c.keys]:
-                        k.x *= width / p.width
-                        k.y *= height / p.height
-                    c.size = min(600, max(6, round(c.size * factor)))
-                    c.outline = min(40, round(c.outline * factor))
-            p.width, p.height, p.background = width, height, bg
+            resize(p, width, height)
+            p.background = bg
 
         if not self.edit(apply, head=round(self.frame * fps / old.fps)):
             self.refresh()
@@ -495,16 +491,7 @@ class MainWindow(QMainWindow):
                 w.addItem(value)
             w.setCurrentText(value)
         self.background.setText(p.background)
-        selected = self.assets.currentRow()
-        self.assets.clear()
-        for a in p.assets:
-            kind = {"video": "映像", "image": "画像", "audio": "音声"}[a.kind]
-            missing = "" if storage.available(a.path) else "⚠ 欠損  "
-            duration = f"   {a.duration:.2f} 秒" if a.duration else ""
-            dims = f"   {a.width}×{a.height}" if a.width else ""
-            self.assets.addItem(f"{missing}{Path(a.path).name}\n{kind}{duration}{dims}")
-        if p.assets:
-            self.assets.setCurrentRow(max(0, min(len(p.assets) - 1, selected)))
+        self.list_assets()
         self.frame = min(max(0, p.duration - 1), self.frame)
         self.select(self.lane, self.index, switch)
         self.show_position(self.frame)
@@ -513,6 +500,35 @@ class MainWindow(QMainWindow):
             self.screen.display(QImage())
         if p.duration:
             self.timer.start(75)
+
+    def list_assets(self, recheck=False):
+        """Check files only for new or relinked sources, or on request (window activation)."""
+        p = self.project
+        if recheck:
+            self.found.clear()
+        for a in p.assets:
+            if a.path not in self.found:
+                self.found[a.path] = storage.available(a.path)
+        rows = []
+        for a in p.assets:
+            kind = {"video": "映像", "image": "画像", "audio": "音声"}[a.kind]
+            missing = "" if self.found[a.path] else "⚠ 欠損  "
+            duration = f"   {a.duration:.2f} 秒" if a.duration else ""
+            dims = f"   {a.width}×{a.height}" if a.width else ""
+            rows.append(f"{missing}{Path(a.path).name}\n{kind}{duration}{dims}")
+        if rows == [self.assets.item(i).text() for i in range(self.assets.count())]:
+            return
+        selected = self.assets.currentRow()
+        self.assets.clear()
+        self.assets.addItems(rows)
+        if p.assets:
+            self.assets.setCurrentRow(max(0, min(len(p.assets) - 1, selected)))
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        # Drives can be plugged in or files moved while the window is in the background.
+        if event.type() == QEvent.Type.ActivationChange and self.isActiveWindow() and self.project.assets:
+            self.list_assets(recheck=True)
 
     def select(self, lane, index, switch=True):
         self.lane, self.index = lane, index
@@ -565,6 +581,8 @@ class MainWindow(QMainWindow):
     def cut(self):
         if not self.current:
             return self.message("分割するクリップを選択してください")
+        if not self.current.start < self.frame < self.current.end:
+            return self.message("再生ヘッドを選択中のクリップの上（先頭以外）に置いてから分割してください")
 
         def operation(p):
             clips = p.tracks[self.lane].clips
@@ -799,11 +817,14 @@ class MainWindow(QMainWindow):
         if job.kind == "静止画":
             self.screen.display(job.result)
         elif job.kind == "取り込み":
+            for a in job.result:
+                self.found.pop(a.path, None)
             if self.edit(lambda p: p.assets.extend(job.result)):
                 self.assets.setCurrentRow(len(self.project.assets) - len(job.result))
                 self.message(f"{len(job.result)}件を取り込みました")
         elif job.kind == "再リンク":
             i, a = job.result
+            self.found.pop(a.path, None)
 
             def link(p):
                 require(p.assets[i].kind == a.kind, "同じ種類の素材を選んでください")

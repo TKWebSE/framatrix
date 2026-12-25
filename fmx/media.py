@@ -84,15 +84,15 @@ def probe(path):
     image = fmt["format_name"].endswith("_pipe")
     w, h = (video["width"], video["height"]) if video else (0, 0)
     if video:
-        number(w, 1, 16384, True)
-        number(h, 1, 16384, True)
+        number(w, 1, 16384, True, "素材の幅")
+        number(h, 1, 16384, True, "素材の高さ")
         require(w * h <= 40_000_000, "解像度が大きすぎます")
         if any(side.get("rotation", 0) % 180 for side in video.get("side_data_list", [])):
             w, h = h, w
     duration = 0.0
     if not image:
         duration = float((video or audio).get("duration") or fmt.get("duration", 0))
-        number(duration, 1e-6, 7 * 86400)
+        number(duration, 1e-6, 7 * 86400, name="素材の長さ", unit=" 秒")
     return Asset(
         str(path), "image" if image else "video" if video else "audio", duration, w, h, bool(audio)
     )

@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 
 from .model import Asset, number, require
-from .storage import MEDIA, local
+from .storage import MEDIA, check_drive, check_path, linked, local
 
 FORMATS = (
     "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,wav,mp3,aac,flac,ogg,png_pipe,jpeg_pipe,webp_pipe,bmp_pipe"
@@ -17,20 +17,24 @@ FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 def executable(name):
     require(name in ("ffmpeg", "ffprobe"))
     filename = name + (".exe" if os.name == "nt" else "")
+    links = []
     for directory in os.environ.get("PATH", "").split(os.pathsep):
         try:
-            folder = local(directory.strip('"'))
+            folder = check_drive(check_path(directory.strip('"')))
+            if linked(folder):
+                links.append(folder)  # Not followed: a link may point anywhere, even a share.
+                continue
             path = folder / filename
-            if (
-                folder != Path.cwd()
-                and path.is_file()
-                and not path.is_symlink()
-                and os.access(path, os.X_OK)
-            ):
+            if folder != Path.cwd() and path.is_symlink():
+                links.append(path)
+            elif folder != Path.cwd() and path.is_file() and os.access(path, os.X_OK):
                 return str(path)
         except (ValueError, OSError):
             continue
-    raise RuntimeError(f"{filename} が見つかりません。インストールと PATH を確認してください")
+    advice = f"{filename} が入っている bin フォルダ（ショートカットやリンクではない実際のフォルダ）を PATH に追加してください"
+    if links:
+        raise RuntimeError(f"{filename} が見つかりません。PATH のリンクは使えません: {links[0]}\n{advice}")
+    raise RuntimeError(f"{filename} が見つかりません。インストールして、{advice}")
 
 
 def input_args(path):

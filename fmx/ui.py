@@ -533,6 +533,8 @@ class MainWindow(QMainWindow):
     def cut(self):
         if not self.current:
             return self.message("分割するクリップを選択してください")
+        if not self.current.start < self.frame < self.current.end:
+            return self.message("再生ヘッドを選択中のクリップの上（先頭以外）に置いてから分割してください")
 
         def operation(p):
             clips = p.tracks[self.lane].clips

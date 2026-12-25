@@ -1,5 +1,6 @@
 """Local paths, strict project schema and transactional writes."""
 
+import errno
 import json
 import os
 from contextlib import contextmanager
@@ -119,7 +120,33 @@ def output(project, path, extension, overwrite):
         elif os.name == "nt":
             os.rename(partial, path)  # Windows fails if destination exists.
         else:
-            os.link(partial, path)  # Atomic create-if-absent.
+            _create(partial, path)
+
+
+def _create(partial, path):
+    try:
+        os.link(partial, path)  # Atomic create-if-absent.
+        return
+    except FileExistsError:
+        raise
+    except OSError as error:
+        if error.errno not in (errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EMLINK, errno.ENOSYS):
+            raise
+    # exFAT, FAT32 and some network shares have no hard links: reserve the name, then replace it.
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    os.close(os.open(path, flags, 0o666))
+    reserved = path.stat()
+    try:
+        unchanged(reserved, path.stat())
+        require(reserved.st_size == 0, "確認後に保存先が変更されました。別名で保存してください")
+        os.replace(partial, path)
+    except BaseException:
+        try:
+            if path.stat().st_size == 0 and os.path.samestat(reserved, path.stat()):
+                path.unlink()
+        except OSError:
+            pass
+        raise
 
 
 def save(project, path, overwrite=False):

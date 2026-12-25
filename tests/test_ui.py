@@ -373,21 +373,20 @@ def test_single_key_shortcuts_yield_to_typing(window, dialogs, monkeypatch, stil
 
 def test_space_plays_after_clicking_a_button_or_check_box(window, dialogs, monkeypatch, still):
     # Issue #29: a clicked button keeps focus, and Qt buttons press themselves on Space.
+    # Real playback is covered above; counting calls here keeps the native player out of it.
     import_image(window, monkeypatch, still)
     lane = next(n for n, t in enumerate(window.project.tracks) if t.clips)
     window.select(lane, 0)
-    window.audio.setMuted(True)
+    plays = []
+    monkeypatch.setattr(window, "play", lambda: plays.append(QApplication.focusWidget()))
     delete = window.findChild(QAbstractButton, "deleteClip")
     snap = window.snap
     snapping = snap.isChecked()
-    for widget in (delete, snap, window.findChild(QListWidget, "assets")):
+    targets = (delete, snap, window.findChild(QListWidget, "assets"))
+    for widget in targets:
         widget.setFocus()
         QTest.keyClick(widget, Qt.Key.Key_Space)
-        settle(window)
-        wait_until(window.player.isPlaying, timeout=10)
-        widget.setFocus()
-        QTest.keyClick(widget, Qt.Key.Key_Space)
-        assert not window.player.isPlaying()
+    assert plays == list(targets)
     assert window.project.tracks[lane].clips, "Space pressed the delete button"
     assert snap.isChecked() == snapping, "Space toggled the snap check box"
     assert not dialogs

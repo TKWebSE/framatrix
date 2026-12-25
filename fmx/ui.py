@@ -182,14 +182,14 @@ class MainWindow(QMainWindow):
         ):
             QShortcut(QKeySequence(hotkey), self, activated=lambda fn=action: self.shortcut(fn))
         for hotkey, action, yield_to in (
-            ("Space", self.play, ()),
-            ("Delete", self.delete_clip, (QListWidget,)),  # In the media list it would read as
-            ("Backspace", self.delete_clip, (QListWidget,)),  # "remove this file".
+            ("Space", "play", ()),
+            ("Delete", "delete_clip", (QListWidget,)),  # In the media list it would read as
+            ("Backspace", "delete_clip", (QListWidget,)),  # "remove this file".
         ):
             QShortcut(
                 QKeySequence(hotkey),
                 self,
-                activated=lambda fn=action, also=yield_to: self.single_key(fn, also),
+                activated=lambda name=action, also=yield_to: self.single_key(name, also),
             )
 
     def shortcut(self, fn):
@@ -211,11 +211,11 @@ class MainWindow(QMainWindow):
             return
         super().keyPressEvent(event)
 
-    def single_key(self, fn, yield_to):
+    def single_key(self, name, yield_to):
         # Text and number fields claim Space and Delete before a shortcut sees them. Buttons,
         # check boxes and lists do not, so Space plays even right after clicking a button.
         if self.main.isEnabled() and not isinstance(QApplication.focusWidget(), TYPING + yield_to):
-            fn()
+            getattr(self, name)()
 
     def library(self):
         self.assets = QListWidget()

@@ -37,9 +37,20 @@ def executable(name):
     raise RuntimeError(f"{filename} が見つかりません。インストールして、{advice}")
 
 
+def source(path):
+    """Open-time checks for a media file. Every message names the file, so it can be relinked."""
+    path = check_path(path)
+    try:
+        local(path)
+    except ValueError as error:
+        raise ValueError(f"{error}\n素材: {path}\n接続や場所を確かめるか、再リンクしてください") from None
+    require(path.suffix.lower() in MEDIA, f"非対応の素材形式です: {path.name}")
+    require(path.is_file(), f"素材が見つかりません: {path}\n移動した場合は再リンクしてください")
+    return path
+
+
 def input_args(path):
-    path = local(path)
-    require(path.suffix.lower() in MEDIA and path.is_file(), f"素材が見つからないか非対応です: {path.name}")
+    path = source(path)
     return ["-protocol_whitelist", "file", "-format_whitelist", FORMATS, "-i", str(path)]
 
 

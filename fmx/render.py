@@ -261,7 +261,10 @@ def _probe(path, cached):
     """Paused seeks reuse ffprobe results while the file keeps its identity, size and time."""
     if not cached:
         return media.probe(path)
-    info = storage.local(path).stat()
+    try:
+        info = media.source(path).stat()
+    except (FileNotFoundError, NotADirectoryError):  # Removed after the check.
+        raise ValueError(f"素材が見つかりません: {path}\n移動した場合は再リンクしてください") from None
     key = (path, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
     with _probes_lock:
         hit = _probes.get(key)
@@ -285,11 +288,24 @@ def _refresh(p, cancel, index=None):
         for c in t.clips
         if c.asset is not None and (index is None or c.start <= index < c.end)
     }
-    for i in used:
+    missing = []
+    for i in sorted(used):
         _check(cancel)
-        current = _probe(p.assets[i].path, cached=index is not None)
+        try:
+            current = _probe(p.assets[i].path, cached=index is not None)
+        except ValueError as error:
+            missing.append((p.assets[i].path, error))
+            continue
         require(current.kind == p.assets[i].kind, "素材の種類が変わりました。再リンクしてください")
         p.assets[i] = current
+    if len(missing) == 1:
+        raise missing[0][1]
+    if missing:  # List them all, so they can be fixed in one go before exporting.
+        paths = "\n".join(path for path, _ in missing[:10])
+        more = f"\nほか {len(missing) - 10} 件" if len(missing) > 10 else ""
+        raise ValueError(
+            f"開けない素材が {len(missing)} 件あります。接続や場所を確かめるか、再リンクしてください\n{paths}{more}"
+        )
     validate(p)
 
 

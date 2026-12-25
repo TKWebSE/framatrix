@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
 
 from . import demo, media, render, storage
 from .controls import Inspector, Screen, button, combo, label, row, spin
-from .model import KINDS, TITLES, Clip, History, Project, Track, require, retime, split, trim
+from .model import KINDS, TITLES, Clip, History, Project, Track, require, resize, retime, split, trim
 from .style import STYLE
 from .timeline import Timeline, timecode
 
@@ -439,15 +439,8 @@ class MainWindow(QMainWindow):
         def apply(p):
             if p.fps != fps:
                 retime(p, fps)
-            factor = min(width / p.width, height / p.height)
-            for t in p.tracks:
-                for c in t.clips:
-                    for k in [c, *c.keys]:
-                        k.x *= width / p.width
-                        k.y *= height / p.height
-                    c.size = min(600, max(6, round(c.size * factor)))
-                    c.outline = min(40, round(c.outline * factor))
-            p.width, p.height, p.background = width, height, bg
+            resize(p, width, height)
+            p.background = bg
 
         if not self.edit(apply, head=round(self.frame * fps / old.fps)):
             self.refresh()

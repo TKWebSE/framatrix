@@ -363,3 +363,19 @@ def test_sample_project(window, monkeypatch, tmp_path):
     assert not w.screen.image.isNull() and w.current.text == "夕暮れの旅"
     assert w.path.parent.parent == tmp_path and w.path.is_file()
     assert w.project == w.saved
+
+
+def test_edits_do_not_recheck_every_source(window, monkeypatch, still):
+    from fmx import storage
+
+    import_image(window, monkeypatch, still)
+    checks = []
+    real = storage.available
+    monkeypatch.setattr(storage, "available", lambda path: checks.append(path) or real(path))
+    lane = next(n for n, t in enumerate(window.project.tracks) if t.clips)
+    for length in (40, 50, 60):
+        window.edit(lambda p, n=length: setattr(p.tracks[lane].clips[0], "length", n))
+    assert not checks
+    still.rename(still.with_name("移動した.png"))
+    window.list_assets(recheck=True)  # As when the window becomes active again.
+    assert checks and "欠損" in window.findChild(QListWidget, "assets").item(0).text()

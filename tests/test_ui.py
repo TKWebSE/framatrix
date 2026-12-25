@@ -136,6 +136,10 @@ def test_ui_edit_reopen_and_render(window, dialogs, monkeypatch, tmp_path, still
     assert (video["width"], video["height"]) == (project.width, project.height)
 
 
+def test_new_window_has_no_file_revision(window):
+    assert window.path is None and window.file_revision is None
+
+
 def test_ui_relink(window, monkeypatch, still, tmp_path):
     w = window
     import_image(w, monkeypatch, still)

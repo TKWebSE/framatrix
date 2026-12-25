@@ -76,6 +76,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.history = History(Project())
         self.saved, self.path = self.project, None
+        self.file_revision = None
         self.lane, self.index = -1, -1
         self.frame = 0
         self.job = self.pending = None

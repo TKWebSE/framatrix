@@ -272,6 +272,19 @@ def retime(p, fps):
     p.fps = fps
 
 
+def resize(p, width, height):
+    """Change the frame size. Text scales with the short side, so 16:9 <-> 9:16 keeps its size."""
+    factor = min(width, height) / min(p.width, p.height)
+    for t in p.tracks:
+        for c in t.clips:
+            for k in [c, *c.keys]:
+                k.x *= width / p.width
+                k.y *= height / p.height
+            c.size = min(600, max(6, round(c.size * factor)))
+            c.outline = min(40, round(c.outline * factor))
+    p.width, p.height = width, height
+
+
 class History:
     def __init__(self, project):
         validate(project)

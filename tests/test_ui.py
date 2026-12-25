@@ -290,6 +290,28 @@ def test_ui_keyframes_play_pause_and_preview_invalidation(window, dialogs, monke
     assert not dialogs
 
 
+def test_single_key_shortcuts_yield_to_typing(window, dialogs, monkeypatch, still):
+    import_image(window, monkeypatch, still)
+    lane = next(n for n, t in enumerate(window.project.tracks) if t.clips)
+    window.select(lane, 0)
+    window.timeline.setFocus()
+    window.frame = 10
+    QTest.keyClick(window, Qt.Key.Key_Right)
+    assert window.frame == 11
+    QTest.keyClick(window, Qt.Key.Key_Left)
+    QTest.keyClick(window, Qt.Key.Key_Left)
+    assert window.frame == 9
+    # Typing in a field keeps its keys.
+    field = window.findChild(QSpinBox)
+    field.setFocus()
+    QTest.keyClick(field, Qt.Key.Key_Delete)
+    assert window.project.tracks[lane].clips
+    window.timeline.setFocus()
+    QTest.keyClick(window.timeline, Qt.Key.Key_Delete)
+    assert not window.project.tracks[lane].clips
+    assert not dialogs
+
+
 def test_ui_manage_tracks_zoom_and_retime(window):
     w = window
     click(w, "addTrack")

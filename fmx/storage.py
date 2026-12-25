@@ -137,7 +137,10 @@ def _hide(folder):
     if os.name == "nt":
         import ctypes
 
-        ctypes.windll.kernel32.SetFileAttributesW(str(folder), 0x2)  # FILE_ATTRIBUTE_HIDDEN
+        try:  # Only cosmetic: a folder that stays visible is still removed.
+            ctypes.windll.kernel32.SetFileAttributesW(str(folder), 0x2)  # FILE_ATTRIBUTE_HIDDEN
+        except (AttributeError, OSError):
+            pass
 
 
 def sweep():

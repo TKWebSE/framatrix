@@ -136,6 +136,10 @@ def test_ui_edit_reopen_and_render(window, dialogs, monkeypatch, tmp_path, still
     assert (video["width"], video["height"]) == (project.width, project.height)
 
 
+def test_new_window_has_no_file_revision(window):
+    assert window.path is None and window.file_revision is None
+
+
 def test_ui_relink(window, monkeypatch, still, tmp_path):
     w = window
     import_image(w, monkeypatch, still)
@@ -158,6 +162,23 @@ def test_ui_relink(window, monkeypatch, still, tmp_path):
     click(w, "removeMedia")
     assert not w.project.assets and w.project.duration == 0
     assert renamed.is_file()
+
+
+def test_split_outside_clip_explains_where_to_put_the_head(window, dialogs, monkeypatch, still):
+    import_image(window, monkeypatch, still)
+    lane = next(n for n, t in enumerate(window.project.tracks) if t.clips)
+    window.select(lane, 0)
+    clip = window.current
+    before = window.project
+    for head in (clip.start, clip.end + 5):
+        window.frame = head
+        window.cut()
+        assert window.project is before
+        assert "再生ヘッド" in window.status.text()
+    assert not dialogs
+    window.frame = clip.start + 1
+    window.cut()
+    assert len(window.project.tracks[lane].clips) == 2
 
 
 def test_ui_invalid_media_overwrite_refusal_and_cancel(window, dialogs, monkeypatch, tmp_path, still):
@@ -228,6 +249,27 @@ def select_tab(w, name):
     bar = tabs.tabBar()
     QTest.mouseClick(bar, Qt.MouseButton.LeftButton, pos=bar.tabRect(index).center())
     assert tabs.currentIndex() == index
+
+
+def test_shortening_by_number_trims_keyframes(window, dialogs, monkeypatch, still):
+    from fmx.model import Key
+
+    import_image(window, monkeypatch, still)
+    lane = next(n for n, t in enumerate(window.project.tracks) if t.clips)
+    window.select(lane, 0)
+
+    def keys(p):
+        c = p.tracks[lane].clips[0]
+        c.length = 90
+        c.keys = [Key(10, 0, 0, 1, 1), Key(80, 40, 0, 2, 0.5)]
+
+    assert window.edit(keys, (lane, 0))
+    window.inspector.controls["length"].setValue(60)
+    window.apply_clip("apply")
+    c = window.project.tracks[lane].clips[0]
+    assert not dialogs
+    assert c.length == 60
+    assert [k.frame for k in c.keys] == [10, 59]
 
 
 def test_ui_keyframes_play_pause_and_preview_invalidation(window, dialogs, monkeypatch, still):
@@ -321,3 +363,19 @@ def test_sample_project(window, monkeypatch, tmp_path):
     assert not w.screen.image.isNull() and w.current.text == "夕暮れの旅"
     assert w.path.parent.parent == tmp_path and w.path.is_file()
     assert w.project == w.saved
+
+
+def test_edits_do_not_recheck_every_source(window, monkeypatch, still):
+    from fmx import storage
+
+    import_image(window, monkeypatch, still)
+    checks = []
+    real = storage.available
+    monkeypatch.setattr(storage, "available", lambda path: checks.append(path) or real(path))
+    lane = next(n for n, t in enumerate(window.project.tracks) if t.clips)
+    for length in (40, 50, 60):
+        window.edit(lambda p, n=length: setattr(p.tracks[lane].clips[0], "length", n))
+    assert not checks
+    still.rename(still.with_name("移動した.png"))
+    window.list_assets(recheck=True)  # As when the window becomes active again.
+    assert checks and "欠損" in window.findChild(QListWidget, "assets").item(0).text()

@@ -160,6 +160,23 @@ def test_ui_relink(window, monkeypatch, still, tmp_path):
     assert renamed.is_file()
 
 
+def test_split_outside_clip_explains_where_to_put_the_head(window, dialogs, monkeypatch, still):
+    import_image(window, monkeypatch, still)
+    lane = next(n for n, t in enumerate(window.project.tracks) if t.clips)
+    window.select(lane, 0)
+    clip = window.current
+    before = window.project
+    for head in (clip.start, clip.end + 5):
+        window.frame = head
+        window.cut()
+        assert window.project is before
+        assert "再生ヘッド" in window.status.text()
+    assert not dialogs
+    window.frame = clip.start + 1
+    window.cut()
+    assert len(window.project.tracks[lane].clips) == 2
+
+
 def test_ui_invalid_media_overwrite_refusal_and_cancel(window, dialogs, monkeypatch, tmp_path, still):
     w = window
     broken = tmp_path / "壊れた.mp4"

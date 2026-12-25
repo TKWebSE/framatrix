@@ -2,10 +2,12 @@
 
 import json
 import os
+import shutil
+import time
 from contextlib import contextmanager
 from dataclasses import asdict, fields
 from pathlib import Path, PureWindowsPath
-from tempfile import TemporaryDirectory
+from tempfile import mkdtemp
 
 from .model import Asset, Clip, Key, Project, Track, require, validate
 
@@ -113,6 +115,31 @@ def unchanged(before, now):
 
 
 @contextmanager
+def _scratch(parent):
+    folder = Path(mkdtemp(dir=parent, prefix=".fmx-"))
+    try:
+        yield folder
+    finally:
+        _remove(folder)
+
+
+def _remove(folder):
+    # Windows keeps a file locked for a moment after a cancelled FFmpeg exits (or while
+    # antivirus scans it). Retry, and never let cleanup hide the original error.
+    for delay in (0.05, 0.1, 0.2, 0.4, 0.8, 1.6, 0):
+        try:
+            shutil.rmtree(folder)
+            return
+        except FileNotFoundError:
+            return
+        except PermissionError:
+            if os.name != "nt" or not delay:
+                break
+            time.sleep(delay)
+    shutil.rmtree(folder, ignore_errors=True)
+
+
+@contextmanager
 def output(project, path, extension, overwrite):
     path = _destination(project, path, extension)
     before = None
@@ -123,8 +150,8 @@ def output(project, path, extension, overwrite):
         before = path.stat()
         if overwrite is not True:
             unchanged(overwrite, before)
-    with TemporaryDirectory(dir=path.parent, prefix=".fmx-") as folder:
-        partial = Path(folder) / ("result" + extension)
+    with _scratch(path.parent) as folder:
+        partial = folder / ("result" + extension)
         yield partial
         _destination(project, path, extension)
         if before is not None:

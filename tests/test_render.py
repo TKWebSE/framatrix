@@ -356,3 +356,24 @@ def test_stream_start_delay(app, tmp_path, footage, noise):
     left, _ = channels(output)
     onset = next(i for i, sample in enumerate(left) if abs(sample) > 300)
     assert abs(onset / 48000 - 0.5) <= 1 / 30
+
+
+def test_paused_seeks_probe_each_source_once(app, still, monkeypatch):
+    import os
+
+    from fmx import media
+
+    p = Project(width=320, height=180, assets=[import_asset(still)])
+    p.tracks[1].clips.append(Clip(asset=0, length=30))
+    calls = []
+    real = media.probe
+    monkeypatch.setattr(media, "probe", lambda path: calls.append(path) or real(path))
+    for n in (0, 5, 29):
+        frame(p, n, width=160)
+    assert len(calls) == 1
+    later = still.stat().st_mtime_ns + 5_000_000_000
+    os.utime(still, ns=(later, later))  # A changed file is probed again.
+    frame(p, 3, width=160)
+    assert len(calls) == 2
+    render(p, still.with_name("out.mp4"), width=160)  # Export always probes again.
+    assert len(calls) == 3

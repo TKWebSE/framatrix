@@ -104,11 +104,15 @@ def require(ok, reason="プロジェクトの形式が不正です"):
         raise ValueError(reason)
 
 
-def number(n, low, high, integer=False):
+def number(n, low, high, integer=False, name="数値", unit=""):
     require(
         type(n) in ((int,) if integer else (int, float)) and low <= n <= high,
-        f"数値が範囲外です（{low} 〜 {high}）",
+        f"{name}が範囲外です（{_show(low)} 〜 {_show(high)}{unit}）",
     )
+
+
+def _show(n):
+    return f"{n:g}" if type(n) is float else str(n)
 
 
 def string(value, limit):
@@ -127,9 +131,9 @@ def validate(p):
 
     require(type(p.version) is int and p.version == 1, "未対応のプロジェクトバージョンです")
     for dim in (p.width, p.height):
-        number(dim, 64, 3840, True)
+        number(dim, 64, 3840, True, "解像度")
         require(dim % 2 == 0, "解像度は偶数で指定してください")
-    number(p.fps, 1, 60, True)
+    number(p.fps, 1, 60, True, "FPS")
     check_color(p.background)
     require(type(p.tracks) is list and len(p.tracks) <= 256)
     require(type(p.assets) is list and len(p.assets) <= 5000)
@@ -138,22 +142,22 @@ def validate(p):
         require(check_path(a.path).suffix.lower() in MEDIA, "非対応の素材形式です")
         require(a.kind in ("image", "video", "audio") and type(a.audio) is bool)
         for d in (a.width, a.height):
-            number(d, 0 if a.kind == "audio" else 1, 16384, True)
-        number(a.duration, 0 if a.kind == "image" else 1e-6, 86400 * 7)
+            number(d, 0 if a.kind == "audio" else 1, 16384, True, "素材の解像度")
+        number(a.duration, 0 if a.kind == "image" else 1e-6, 86400 * 7, name="素材の長さ", unit=" 秒")
     for track in p.tracks:
         require(type(track.kind) is str and track.kind in KINDS and type(track.muted) is bool)
         string(track.name, 128)
         require(type(track.clips) is list and len(track.clips) <= 10000)
         for c in track.clips:
-            number(c.start, 0, 86400 * p.fps, True)
-            number(c.length, 1, 86400 * p.fps - c.start, True)
-            number(c.speed, 0.25, 4)
-            number(c.offset, 0, 86400 * 7)
+            number(c.start, 0, 86400 * p.fps, True, "開始", " f")
+            number(c.length, 1, 86400 * p.fps - c.start, True, "長さ", " f")
+            number(c.speed, 0.25, 4, name="速度", unit=" 倍")
+            number(c.offset, 0, 86400 * 7, name="素材内の開始", unit=" 秒")
             string(c.text, 4096)
             if c.asset is None:
                 kind = "text"
             else:
-                number(c.asset, 0, len(p.assets) - 1, True)
+                number(c.asset, 0, len(p.assets) - 1, True, "素材の番号")
                 a = p.assets[c.asset]
                 kind = a.kind
                 if kind != "image":
@@ -164,27 +168,31 @@ def validate(p):
             require(kind in KINDS[track.kind], "トラックと素材の種類が合いません")
             for v in (c.cover, c.muted, c.box):
                 require(type(v) is bool)
-            number(c.rotation, -360, 360)
-            number(c.brightness, -1, 1)
-            for v in (c.contrast, c.saturation, c.volume):
-                number(v, 0, 4)
-            for v in (c.fade_in, c.fade_out, c.transition):
-                number(v, 0, c.length, True)
+            number(c.rotation, -360, 360, name="回転", unit="°")
+            number(c.brightness, -1, 1, name="明るさ")
+            for v, name in ((c.contrast, "コントラスト"), (c.saturation, "彩度"), (c.volume, "音量")):
+                number(v, 0, 4, name=name)
+            for v, name in (
+                (c.fade_in, "フェードイン"),
+                (c.fade_out, "フェードアウト"),
+                (c.transition, "ディゾルブ"),
+            ):
+                number(v, 0, c.length, True, name, " f（クリップの長さまで）")
             for v in (c.in_gain, c.out_gain, c.in_max, c.out_max, c.transition_gain, c.transition_max):
-                number(v, 0, 1)
-            number(c.size, 6, 600, True)
-            number(c.outline, 0, 40, True)
+                number(v, 0, 1, name="フェードの途中値")
+            number(c.size, 6, 600, True, "文字サイズ")
+            number(c.outline, 0, 40, True, "縁取り")
             check_color(c.color)
             require(type(c.keys) is list and len(c.keys) <= 4096)
             prev = -1
             for k in c.keys:
-                number(k.frame, prev + 1, c.length - 1, True)
+                number(k.frame, prev + 1, c.length - 1, True, "キーフレームの位置", " f")
                 prev = k.frame
             for k in [c, *c.keys]:
-                number(k.x, -16384, 16384)
-                number(k.y, -16384, 16384)
-                number(k.scale, 0.01, 10)
-                number(k.opacity, 0, 1)
+                number(k.x, -16384, 16384, name="位置 X")
+                number(k.y, -16384, 16384, name="位置 Y")
+                number(k.scale, 0.01, 10, name="拡大率")
+                number(k.opacity, 0, 1, name="不透明度")
         # A dissolve overlays a preceding shot, without consuming hidden source handles.
         for i, c in enumerate(track.clips):
             if c.transition:
@@ -221,7 +229,7 @@ def snap(frame, points, threshold):
 
 def trim(c, left, right, fps):
     for n in (left, right):
-        number(n, 0, c.length - 1, True)
+        number(n, 0, c.length - 1, True, "トリム量", " f")
     length = c.length - left - right
     require(length > 0 and fps > 0, "トリム後の尺を1フレーム以上残してください")
     keys = []
@@ -248,7 +256,7 @@ def trim(c, left, right, fps):
 
 
 def split(c, local_frame, fps):
-    number(local_frame, 1, c.length - 1, True)
+    number(local_frame, 1, c.length - 1, True, "分割位置（クリップ先頭からのフレーム）", " f")
     return trim(c, 0, c.length - local_frame, fps), trim(c, local_frame, 0, fps)
 
 
@@ -270,6 +278,19 @@ def retime(p, fps):
                 mapped[key.frame] = key
             c.keys = list(mapped.values())
     p.fps = fps
+
+
+def resize(p, width, height):
+    """Change the frame size. Text scales with the short side, so 16:9 <-> 9:16 keeps its size."""
+    factor = min(width, height) / min(p.width, p.height)
+    for t in p.tracks:
+        for c in t.clips:
+            for k in [c, *c.keys]:
+                k.x *= width / p.width
+                k.y *= height / p.height
+            c.size = min(600, max(6, round(c.size * factor)))
+            c.outline = min(40, round(c.outline * factor))
+    p.width, p.height = width, height
 
 
 class History:

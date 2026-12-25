@@ -811,7 +811,12 @@ class MainWindow(QMainWindow):
             job.stop.is_set() and job.kind in ("静止画", "取り込み", "再リンク")
         ):
             if job.kind != "静止画":
-                self.message("中止しました")
+                left = storage.sweep()
+                self.message(
+                    f"中止しました   作業用フォルダを削除できませんでした: {left[0]}"
+                    if left
+                    else "中止しました"
+                )
             return
         if job.error:
             if job.kind == "静止画":
@@ -867,4 +872,5 @@ class MainWindow(QMainWindow):
         self.closing = True
         self.invalidate()
         self.cache.cleanup()
+        storage.sweep()
         event.accept()

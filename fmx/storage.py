@@ -1,0 +1,174 @@
+"""Local paths, strict project schema and transactional writes."""
+
+import json
+import os
+from contextlib import contextmanager
+from dataclasses import asdict, fields
+from pathlib import Path, PureWindowsPath
+from tempfile import TemporaryDirectory
+
+from .model import Asset, Clip, Key, Project, Track, require, validate
+
+MEDIA = {
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".webp",
+    ".bmp",
+    ".mp4",
+    ".mov",
+    ".m4v",
+    ".mkv",
+    ".webm",
+    ".avi",
+    ".wav",
+    ".flac",
+    ".m4a",
+    ".mp3",
+    ".ogg",
+    ".aac",
+}
+MAX_BYTES = 16 * 1024 * 1024
+
+
+def check_path(value):
+    raw = os.fspath(value)
+    require(
+        isinstance(raw, str) and not raw.startswith(("//", "\\")) and not any(ord(ch) < 32 for ch in raw),
+        "ローカルの絶対パスを指定してください",
+    )
+    path = Path(raw)
+    require(
+        path.is_absolute() and ".." not in path.parts and ":" not in raw[len(path.drive) :],
+        "無効なファイルパスです",
+    )
+    if os.name == "nt":
+        require(len(path.drive) == 2 and path.drive[0].isascii() and path.drive[0].isalpha())
+        for part in path.parts[1:]:
+            require(
+                not PureWindowsPath(part).is_reserved()
+                and not part.endswith((" ", "."))
+                and not any(c in part for c in '<>"|?*'),
+                "Windows の予約名は使用できません",
+            )
+        import ctypes
+
+        require(
+            ctypes.windll.kernel32.GetDriveTypeW(path.anchor) in (2, 3, 5, 6),
+            "ローカルドライブを指定してください",
+        )
+    return path
+
+
+def local(value):
+    path = check_path(value)
+    for part in (*reversed(path.parents), path):
+        require(
+            not part.is_symlink() and not part.is_junction(),
+            "リンクやジャンクションではなく実ファイルを選択してください",
+        )
+    return path
+
+
+def available(path):
+    try:
+        return local(path).is_file()
+    except (OSError, ValueError):
+        return False
+
+
+def _destination(p, path, extension):
+    path = local(path)
+    require(path.suffix.lower() == extension, f"{extension} ファイルを指定してください")
+    for a in p.assets:
+        src = local(a.path)
+        require(
+            path != src and not (path.exists() and src.exists() and path.samefile(src)),
+            "素材ファイルは上書きできません",
+        )
+    return path
+
+
+def unchanged(before, now):
+    require(
+        os.path.samestat(before, now)
+        and before.st_mtime_ns == now.st_mtime_ns
+        and before.st_size == now.st_size,
+        "確認後に保存先が変更されました。別名で保存してください",
+    )
+
+
+@contextmanager
+def output(project, path, extension, overwrite):
+    path = _destination(project, path, extension)
+    before = None
+    if path.exists():
+        if not overwrite:
+            raise FileExistsError(f"保存先に同名ファイルがあります: {path.name}")
+        require(path.is_file(), "保存先が通常ファイルではありません")
+        before = path.stat()
+        if overwrite is not True:
+            unchanged(overwrite, before)
+    with TemporaryDirectory(dir=path.parent, prefix=".fmx-") as folder:
+        partial = Path(folder) / ("result" + extension)
+        yield partial
+        _destination(project, path, extension)
+        if before is not None:
+            unchanged(before, path.stat())
+            os.replace(partial, path)
+        elif os.name == "nt":
+            os.rename(partial, path)  # Windows fails if destination exists.
+        else:
+            os.link(partial, path)  # Atomic create-if-absent.
+
+
+def save(project, path, overwrite=False):
+    validate(project)
+    data = json.dumps(asdict(project), ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
+    require(len(data) <= MAX_BYTES, "プロジェクトが大きすぎます")
+    with output(project, path, ".fmx", overwrite) as partial:
+        with partial.open("xb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+
+
+def _record(cls, item, **children):
+    require(
+        type(item) is dict and item.keys() == {f.name for f in fields(cls)},
+        "プロジェクトの項目に過不足があります",
+    )
+    for name, child in children.items():
+        require(type(item[name]) is list)
+        item[name] = [child(obj) for obj in item[name]]
+    return cls(**item)
+
+
+def _unique(pairs):
+    obj = dict(pairs)
+    require(len(obj) == len(pairs))
+    return obj
+
+
+def load(path):
+    path = local(path)
+    require(path.suffix.lower() == ".fmx" and path.is_file(), "プロジェクトが見つかりません")
+    with path.open("rb") as source:
+        data = source.read(MAX_BYTES + 1)
+    require(len(data) <= MAX_BYTES, "プロジェクトが大きすぎます")
+    try:
+        raw = json.loads(data.decode("utf-8"), object_pairs_hook=_unique)
+        p = _record(
+            Project,
+            raw,
+            assets=lambda a: _record(Asset, a),
+            tracks=lambda t: _record(
+                Track, t, clips=lambda c: _record(Clip, c, keys=lambda k: _record(Key, k))
+            ),
+        )
+        validate(p)
+        for a in p.assets:
+            local(a.path)
+        return p
+    except (TypeError, RecursionError, UnicodeError, json.JSONDecodeError) as e:
+        raise ValueError("プロジェクトのデータが不正です") from e

@@ -1,0 +1,299 @@
+"""Version 1 timeline. All timeline positions are integral frames, out points exclusive."""
+
+import math
+import re
+from bisect import bisect_right
+from copy import deepcopy
+from dataclasses import dataclass, field, replace
+
+
+@dataclass
+class Asset:
+    path: str
+    kind: str
+    duration: float
+    width: int = 0
+    height: int = 0
+    audio: bool = False
+
+
+@dataclass
+class Key:
+    frame: int
+    x: float
+    y: float
+    scale: float
+    opacity: float
+
+
+@dataclass
+class Clip:
+    asset: int | None = None
+    start: int = 0
+    length: int = 90
+    offset: float = 0.0
+    speed: float = 1.0
+    text: str = ""
+    x: float = 0
+    y: float = 0
+    scale: float = 1.0
+    rotation: float = 0
+    opacity: float = 1.0
+    cover: bool = False
+    brightness: float = 0
+    contrast: float = 1.0
+    saturation: float = 1.0
+    volume: float = 1.0
+    muted: bool = False
+    fade_in: int = 0
+    fade_out: int = 0
+    transition: int = 0
+    size: int = 72
+    color: str = "#ffffff"
+    outline: int = 3
+    box: bool = True
+    keys: list[Key] = field(default_factory=list)
+    # Preserve gain at cuts through partial fades.
+    in_gain: float = 0.0
+    out_gain: float = 0.0
+    in_max: float = 1.0
+    out_max: float = 1.0
+    transition_gain: float = 0.0
+    transition_max: float = 1.0
+
+    @property
+    def end(self):
+        return self.start + self.length
+
+
+@dataclass
+class Track:
+    kind: str
+    name: str
+    clips: list[Clip] = field(default_factory=list)
+    muted: bool = False
+
+
+TITLES = dict(subtitle="字幕", overlay="オーバーレイ", video="映像", narration="ナレーション", bgm="BGM")
+KINDS = dict(
+    subtitle=("text",),
+    video=("image", "video"),
+    overlay=("image", "video"),
+    narration=("audio",),
+    bgm=("audio",),
+)
+
+
+@dataclass
+class Project:
+    version: int = 1
+    width: int = 1920
+    height: int = 1080
+    fps: int = 30
+    background: str = "#101218"
+    assets: list[Asset] = field(default_factory=list)
+    tracks: list[Track] = field(default_factory=lambda: [Track(k, v) for k, v in TITLES.items()])
+
+    @property
+    def duration(self):
+        return max((c.end for t in self.tracks for c in t.clips), default=0)
+
+
+def require(ok, reason="プロジェクトの形式が不正です"):
+    if not ok:
+        raise ValueError(reason)
+
+
+def number(n, low, high, integer=False):
+    require(
+        type(n) in ((int,) if integer else (int, float)) and low <= n <= high,
+        f"数値が範囲外です（{low} 〜 {high}）",
+    )
+
+
+def string(value, limit):
+    require(type(value) is str and len(value) <= limit and "\0" not in value)
+    value.encode("utf-8")
+
+
+def check_color(color):
+    require(
+        type(color) is str and re.fullmatch("#[a-fA-F0-9]{6}", color), "色は #RRGGBB で入力してください"
+    )
+
+
+def validate(p):
+    from .storage import MEDIA, check_path
+
+    require(type(p.version) is int and p.version == 1, "未対応のプロジェクトバージョンです")
+    for dim in (p.width, p.height):
+        number(dim, 64, 3840, True)
+        require(dim % 2 == 0, "解像度は偶数で指定してください")
+    number(p.fps, 1, 60, True)
+    check_color(p.background)
+    require(type(p.tracks) is list and len(p.tracks) <= 256)
+    require(type(p.assets) is list and len(p.assets) <= 5000)
+    for a in p.assets:
+        string(a.path, 4096)
+        require(check_path(a.path).suffix.lower() in MEDIA, "非対応の素材形式です")
+        require(a.kind in ("image", "video", "audio") and type(a.audio) is bool)
+        for d in (a.width, a.height):
+            number(d, 0 if a.kind == "audio" else 1, 16384, True)
+        number(a.duration, 0 if a.kind == "image" else 1e-6, 86400 * 7)
+    for track in p.tracks:
+        require(type(track.kind) is str and track.kind in KINDS and type(track.muted) is bool)
+        string(track.name, 128)
+        require(type(track.clips) is list and len(track.clips) <= 10000)
+        for c in track.clips:
+            number(c.start, 0, 86400 * p.fps, True)
+            number(c.length, 1, 86400 * p.fps - c.start, True)
+            number(c.speed, 0.25, 4)
+            number(c.offset, 0, 86400 * 7)
+            string(c.text, 4096)
+            if c.asset is None:
+                kind = "text"
+            else:
+                number(c.asset, 0, len(p.assets) - 1, True)
+                a = p.assets[c.asset]
+                kind = a.kind
+                if kind != "image":
+                    require(
+                        c.offset + c.length * c.speed / p.fps <= a.duration + 1e-6,
+                        "素材の長さを超えています。尺・素材内の開始・速度を確認してください",
+                    )
+            require(kind in KINDS[track.kind], "トラックと素材の種類が合いません")
+            for v in (c.cover, c.muted, c.box):
+                require(type(v) is bool)
+            number(c.rotation, -360, 360)
+            number(c.brightness, -1, 1)
+            for v in (c.contrast, c.saturation, c.volume):
+                number(v, 0, 4)
+            for v in (c.fade_in, c.fade_out, c.transition):
+                number(v, 0, c.length, True)
+            for v in (c.in_gain, c.out_gain, c.in_max, c.out_max, c.transition_gain, c.transition_max):
+                number(v, 0, 1)
+            number(c.size, 6, 600, True)
+            number(c.outline, 0, 40, True)
+            check_color(c.color)
+            require(type(c.keys) is list and len(c.keys) <= 4096)
+            prev = -1
+            for k in c.keys:
+                number(k.frame, prev + 1, c.length - 1, True)
+                prev = k.frame
+            for k in [c, *c.keys]:
+                number(k.x, -16384, 16384)
+                number(k.y, -16384, 16384)
+                number(k.scale, 0.01, 10)
+                number(k.opacity, 0, 1)
+        # A dissolve overlays a preceding shot, without consuming hidden source handles.
+        for i, c in enumerate(track.clips):
+            if c.transition:
+                boundary = c.start
+                for lower in sorted(track.clips[:i], key=lambda shot: shot.start):
+                    if lower.start > boundary:
+                        break
+                    boundary = max(boundary, lower.end)
+                    if boundary >= c.start + c.transition:
+                        break
+                require(
+                    boundary >= c.start + c.transition,
+                    "ディゾルブの長さだけ同じトラックで先に配置したクリップと重ねてください",
+                )
+
+
+def pose(c, local_frame):
+    if not c.keys:
+        return Key(local_frame, c.x, c.y, c.scale, c.opacity)
+    i = bisect_right(c.keys, local_frame, key=lambda k: k.frame)
+    if not i or i == len(c.keys):
+        return replace(c.keys[0 if not i else -1], frame=local_frame)
+    a, b = c.keys[i - 1 : i + 1]
+    t = (local_frame - a.frame) / (b.frame - a.frame)
+    return Key(
+        local_frame, *(getattr(a, k) * (1 - t) + getattr(b, k) * t for k in ("x", "y", "scale", "opacity"))
+    )
+
+
+def snap(frame, points, threshold):
+    near = min(points, key=lambda pt: abs(frame - pt), default=frame)
+    return near if abs(near - frame) <= threshold else frame
+
+
+def trim(c, left, right, fps):
+    for n in (left, right):
+        number(n, 0, c.length - 1, True)
+    length = c.length - left - right
+    require(length > 0 and fps > 0, "トリム後の尺を1フレーム以上残してください")
+    keys = []
+    if c.keys:
+        times = {k.frame for k in c.keys if left <= k.frame < left + length}
+        if left:
+            times.add(left)
+        if right:
+            times.add(left + length - 1)
+        keys = [replace(pose(c, t), frame=t - left) for t in sorted(times)]
+    result = replace(
+        c, start=c.start + left, length=length, keys=keys, offset=c.offset + left * c.speed / fps
+    )
+    for side, cut in (("in", left), ("out", right), ("transition", left)):
+        name = side if side == "transition" else "fade_" + side
+        fade = getattr(c, name)
+        remaining = min(length, max(0, fade - cut))
+        setattr(result, name, remaining)
+        if remaining:
+            g, top = getattr(c, side + "_gain"), getattr(c, side + "_max")
+            setattr(result, side + "_gain", g + (top - g) * (cut / fade))
+            setattr(result, side + "_max", g + (top - g) * ((cut + remaining) / fade))
+    return result
+
+
+def split(c, local_frame, fps):
+    number(local_frame, 1, c.length - 1, True)
+    return trim(c, 0, c.length - local_frame, fps), trim(c, local_frame, 0, fps)
+
+
+def retime(p, fps):
+    ratio = fps / p.fps
+    for track in p.tracks:
+        for c in track.clips:
+            new_start = round(c.start * ratio)
+            length = max(1, round(c.end * ratio) - new_start)
+            if c.asset is not None and (a := p.assets[c.asset]).kind != "image":
+                length = min(length, math.floor((a.duration - c.offset) * fps / c.speed + 1e-6))
+            require(length > 0, "変更先のFPSでは1フレーム未満になる素材があります")
+            c.start, c.length = new_start, length
+            for attr in ("fade_in", "fade_out", "transition"):
+                setattr(c, attr, min(length, round(getattr(c, attr) * ratio)))
+            mapped = {}
+            for key in c.keys:
+                key.frame = min(length - 1, round(key.frame * ratio))
+                mapped[key.frame] = key
+            c.keys = list(mapped.values())
+    p.fps = fps
+
+
+class History:
+    def __init__(self, project):
+        validate(project)
+        self.project = project
+        self.past = []
+        self.future = []
+
+    def apply(self, fn):
+        work = deepcopy(self.project)
+        fn(work)
+        validate(work)
+        if work != self.project:
+            self.past = self.past[-99:] + [self.project]
+            self.project = work
+            self.future.clear()
+
+    def undo(self):
+        if self.past:
+            self.future.append(self.project)
+            self.project = self.past.pop()
+
+    def redo(self):
+        if self.future:
+            self.past.append(self.project)
+            self.project = self.future.pop()

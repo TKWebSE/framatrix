@@ -1,0 +1,414 @@
+"""One compositor for still frames, playback proxies and MP4 export."""
+
+import re
+import subprocess
+import tempfile
+import time
+from contextlib import contextmanager
+from copy import deepcopy
+from fractions import Fraction
+from threading import Event, Thread
+
+from PySide6.QtCore import QRectF, Qt
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter, QPainterPath, QPen
+
+from . import media, storage
+from .model import number, pose, require, validate
+
+
+class Cancelled(Exception):
+    pass
+
+
+def _check(cancel):
+    if cancel and cancel.is_set():
+        raise Cancelled("処理をキャンセルしました")
+
+
+class Process:
+    """Stream raw frames without buffering entire movies or blocking on stderr."""
+
+    def __init__(self, args, cancel, writing=False):
+        _check(cancel)
+        self.log = tempfile.TemporaryFile()
+        try:
+            self.proc = subprocess.Popen(
+                [
+                    media.executable("ffmpeg"),
+                    "-nostdin",
+                    "-hide_banner",
+                    "-xerror",
+                    "-filter_threads",
+                    "1",
+                    "-filter_complex_threads",
+                    "1",
+                    *args,
+                ],
+                stdin=subprocess.PIPE if writing else subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL if writing else subprocess.PIPE,
+                stderr=self.log,
+                creationflags=media.FLAGS,
+            )
+        except BaseException:
+            self.log.close()
+            raise
+        self.cancel = cancel
+        self.active = time.monotonic()
+        self.stop = Event()
+        self.watcher = Thread(target=self._watch, daemon=True)
+        self.watcher.start()
+
+    def _watch(self):
+        while not self.stop.wait(0.1):
+            if (self.cancel and self.cancel.is_set()) or time.monotonic() - self.active > 120:
+                if self.proc.poll() is None:
+                    self.proc.kill()
+                return
+
+    def detail(self):
+        self.log.seek(max(0, self.log.seek(0, 2) - 4096))
+        return self.log.read().decode("utf-8", "replace")
+
+    def close(self):
+        self.stop.set()
+        self.watcher.join()
+        if self.proc.poll() is None:
+            self.proc.kill()
+        self.proc.wait()
+        if self.proc.stdout:
+            self.proc.stdout.close()
+        if self.proc.stdin:
+            try:
+                self.proc.stdin.close()
+            except BrokenPipeError:
+                pass
+        self.log.close()
+
+
+def _filters(c):
+    if (c.brightness, c.contrast, c.saturation) == (0, 1, 1):
+        return []
+    return [
+        "format=yuva444p",
+        f"eq=brightness={c.brightness}:contrast={c.contrast}:saturation={c.saturation}",
+    ]
+
+
+class Source(Process):
+    def __init__(self, a, c, fps, local_frame, cancel):
+        self.w, self.h = a.width, a.height
+        self.still = a.kind == "image"
+        self.previous = None
+        args = ["-v", "error", "-threads", "1"]
+        filters = _filters(c)
+        if not self.still:
+            # Keep the frame spanning a fractional seek. Compensate for two
+            # roundings to microseconds (input seek and time-base conversion).
+            target = round((c.offset + local_frame * c.speed / fps) * 1_000_000)
+            seek = max(target - 1_000_000, 0)
+            args += ["-ss", f"{seek / 1e6:.6f}"]
+            filters += [
+                "settb=AVTB",
+                f"setpts=(PTS-{target - seek + 2})/{c.speed}",
+                f"fps={fps}:start_time=0:round=up",
+            ]
+        filters += [f"scale={self.w}:{self.h}", "format=bgra"]
+        args += [
+            *media.input_args(a.path),
+            "-map",
+            "0:V:0",
+            "-an",
+            "-sn",
+            "-dn",
+            "-vf",
+            ",".join(filters),
+            "-threads",
+            "1",
+            "-f",
+            "rawvideo",
+            "pipe:1",
+        ]
+        super().__init__(args, cancel)
+
+    def next_image(self):
+        if self.still and self.previous is not None:
+            return self.previous
+        self.active = time.monotonic()
+        data = self.proc.stdout.read(self.w * self.h * 4)
+        _check(self.cancel)
+        if len(data) != self.w * self.h * 4:
+            if not data and self.proc.wait() == 0 and self.previous is not None:
+                # The final source frame can straddle an output frame boundary.
+                return self.previous
+            raise RuntimeError("映像のデコードに失敗しました " + self.detail()[-400:])
+        self.previous = QImage(data, self.w, self.h, QImage.Format.Format_ARGB32).copy()
+        return self.previous
+
+
+def _caption(q, c):
+    font = QFont()
+    font.setFamilies(["Yu Gothic UI", "Meiryo", "Noto Sans CJK JP", "Noto Sans JP"])
+    font.setPixelSize(c.size)
+    font.setBold(True)
+    metrics = QFontMetricsF(font)
+    text = QPainterPath()
+    lines = c.text.split("\n")
+    y = -len(lines) * metrics.height() / 2 + metrics.ascent()
+    for line in lines:
+        text.addText(-metrics.horizontalAdvance(line) / 2, y, font, line)
+        y += metrics.height()
+    if c.box:
+        pad = c.size / 5
+        q.fillRect(text.boundingRect().adjusted(-pad, -pad, pad, pad), QColor(0, 0, 0, 175))
+    if c.outline:
+        pen = QPen(Qt.GlobalColor.black, 2 * c.outline)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        q.strokePath(text, pen)
+    q.fillPath(text, QColor(c.color))
+
+
+def gain(c, n):
+    result = 1.0
+    for count, elapsed, base, top in (
+        (c.fade_in, n, c.in_gain, c.in_max),
+        (c.fade_out, c.length - n, c.out_gain, c.out_max),
+        (c.transition, n, c.transition_gain, c.transition_max),
+    ):
+        if count:
+            result *= base + (top - base) * min(1, elapsed / count)
+    return result
+
+
+def _paint(q, p, c, n, image):
+    k = pose(c, n)
+    q.save()
+    try:
+        q.translate(p.width / 2 + k.x, p.height / 2 + k.y)
+        q.rotate(c.rotation)
+        q.scale(k.scale, k.scale)
+        q.setOpacity(k.opacity * gain(c, n))
+        if image is None:
+            _caption(q, c)
+        else:
+            factor = (max if c.cover else min)(p.width / image.width(), p.height / image.height())
+            w, h = image.width() * factor, image.height() * factor
+            q.drawImage(QRectF(-w / 2, -h / 2, w, h), image)
+    finally:
+        q.restore()
+
+
+def dimensions(p, width):
+    if width is None:
+        return p.width, p.height
+    width = min(p.width, width)
+    return width, max(2, round(width * p.height / p.width / 2) * 2)
+
+
+@contextmanager
+def compositor(p, width=None, cancel=None):
+    w, h = dimensions(p, width)
+    layers = [
+        c
+        for track in reversed(p.tracks)
+        if not track.muted
+        for c in track.clips
+        if c.asset is None or p.assets[c.asset].kind != "audio"
+    ]
+    decoders = {}
+
+    def draw(index):
+        _check(cancel)
+        active = [c for c in layers if c.start <= index < c.end]
+        sources = {id(c) for c in active if c.asset is not None}
+        for key in decoders.keys() - sources:
+            decoders.pop(key).close()
+        area = sum(
+            p.assets[c.asset].width * p.assets[c.asset].height for c in active if c.asset is not None
+        )
+        require(len(sources) <= 16 and area <= 48_000_000, "同時に重なる映像が多すぎます")
+        canvas = QImage(w, h, QImage.Format.Format_RGB32)
+        canvas.fill(QColor(p.background))
+        q = QPainter(canvas)
+        try:
+            q.setRenderHints(QPainter.RenderHint.SmoothPixmapTransform | QPainter.RenderHint.Antialiasing)
+            q.scale(w / p.width, h / p.height)
+            for c in active:
+                n = index - c.start
+                image = None
+                if c.asset is not None:
+                    if id(c) not in decoders:
+                        decoders[id(c)] = Source(p.assets[c.asset], c, p.fps, n, cancel)
+                    image = decoders[id(c)].next_image()
+                _paint(q, p, c, n, image)
+        finally:
+            q.end()
+        return canvas
+
+    try:
+        yield draw
+    finally:
+        for reader in decoders.values():
+            reader.close()
+
+
+def _refresh(p, cancel, index=None):
+    used = {
+        c.asset
+        for t in p.tracks
+        if not t.muted
+        for c in t.clips
+        if c.asset is not None and (index is None or c.start <= index < c.end)
+    }
+    for i in used:
+        _check(cancel)
+        current = media.probe(p.assets[i].path)
+        require(current.kind == p.assets[i].kind, "素材の種類が変わりました。再リンクしてください")
+        p.assets[i] = current
+    validate(p)
+
+
+def frame(project, index, width=None, cancel=None):
+    project = deepcopy(project)
+    validate(project)
+    _refresh(project, cancel, index)
+    number(index, 0, max(0, project.duration - 1), True)
+    with compositor(project, width, cancel) as draw:
+        return draw(index)
+
+
+def _sound(p):
+    inputs, graph, pads = [], [], []
+    samples = round(p.duration * 48000 / p.fps)
+    graph.append(f"anullsrc=r=48000:cl=stereo,atrim=end_sample={samples}[base]")
+    for t in p.tracks:
+        for c in t.clips:
+            if t.muted or c.muted or c.asset is None or not p.assets[c.asset].audio:
+                continue
+            i = len(pads) + 1
+            require(i <= 64, "音声付きクリップは64個までです")
+            a = p.assets[c.asset]
+            inputs += [
+                "-threads",
+                "1",
+                "-ss",
+                f"{c.offset:.9f}",
+                "-t",
+                f"{c.length * c.speed / p.fps:.9f}",
+                *media.input_args(a.path),
+            ]
+            filters = [
+                "aresample=48000:first_pts=0",
+                "aformat=sample_fmts=fltp:channel_layouts=stereo",
+                "asetpts=PTS-STARTPTS",
+            ]
+            if c.speed != 1:
+                filters += [f"asetrate={round(48000 * c.speed)}", "aresample=48000"]
+            length = round(c.length * 48000 / p.fps)
+            filters += [f"atrim=end_sample={length}", f"volume={c.volume}"]
+            for direction, count, low, high in (
+                ("in", c.fade_in, c.in_gain, c.in_max),
+                ("out", c.fade_out, c.out_gain, c.out_max),
+                ("in", c.transition, c.transition_gain, c.transition_max),
+            ):
+                if count:
+                    ns = round(count * 48000 / p.fps)
+                    ss = length - ns if direction == "out" else 0
+                    filters.append(f"afade=t={direction}:ss={ss}:ns={ns}:silence={low}:unity={high}")
+            filters.append(f"adelay={round(c.start * 48000 / p.fps)}S:all=1")
+            pads.append(f"[sound{i}]")
+            graph.append(f"[{i}:a:0]" + ",".join(filters) + pads[-1])
+    mix = "[base]" + "".join(pads) + f"amix=inputs={1 + len(pads)}:duration=first:normalize=0"
+    graph.append(mix + ",alimiter=limit=0.95:level=0:latency=1,volumedetect[mix]")
+    return [*inputs, "-filter_complex", ";".join(graph), "-map", "0:v:0", "-map", "[mix]"]
+
+
+def _verify(path, p, w, h):
+    streams = media.inspect(path)["streams"]
+    video, audio = streams
+    require(
+        video["codec_name"] == "h264"
+        and audio["codec_name"] == "aac"
+        and (video["width"], video["height"]) == (w, h)
+        and int(video["nb_frames"]) == p.duration
+        and Fraction(video["avg_frame_rate"]) == p.fps
+        and abs(float(audio["duration"]) - p.duration / p.fps) <= 1 / p.fps + 0.001,
+        "出力映像の長さ、形式、または音声の同期を確認できませんでした",
+    )
+
+
+def render(project, path, *, overwrite=False, cancel=None, progress=None, crf=20, bitrate=0, width=None):
+    """Return the mixed audio peak (dBFS) on successful, verified completion."""
+    p = deepcopy(project)
+    validate(p)
+    require(p.duration, "タイムラインにクリップがありません")
+    number(crf, 0, 51, True)
+    if bitrate != 0:
+        number(bitrate, 100, 100000, True)
+    w, h = dimensions(p, width)
+    _check(cancel)
+    with storage.output(p, path, ".mp4", overwrite) as partial:
+        _refresh(p, cancel)
+        encoders = media.run("ffmpeg", ["-encoders"])
+        require(
+            b" libx264 " in encoders and b" aac " in encoders,
+            "この FFmpeg では libx264 / AAC が利用できません",
+        )
+        rate = ["-b:v", f"{bitrate}k"] if bitrate else ["-crf", str(crf)]
+        args = [
+            "-nostats",
+            "-f",
+            "rawvideo",
+            "-pixel_format",
+            "bgra",
+            "-video_size",
+            f"{w}x{h}",
+            "-framerate",
+            str(p.fps),
+            "-i",
+            "pipe:0",
+            *_sound(p),
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-preset",
+            "veryfast" if not width else "ultrafast",
+            "-threads",
+            "3",
+            *rate,
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            "-movflags",
+            "+faststart",
+            "-n",
+            str(partial),
+        ]
+        encoder = Process(args, cancel, writing=True)
+        try:
+            last = -1
+            with compositor(p, width, cancel) as draw:
+                for n in range(p.duration):
+                    image = draw(n)
+                    encoder.active = time.monotonic()
+                    encoder.proc.stdin.write(image.constBits())
+                    percent = (n + 1) * 99 // p.duration
+                    if progress and percent > last:
+                        last = percent
+                        progress(last)
+            encoder.proc.stdin.close()
+            result = encoder.proc.wait()
+            _check(cancel)
+            require(result == 0, "エンコード失敗 " + encoder.detail()[-500:])
+            peak = re.search(r"max_volume: ([-.\d]+) dB", encoder.detail())
+        except BrokenPipeError as exc:
+            _check(cancel)
+            raise RuntimeError("エンコード失敗 " + encoder.detail()[-500:]) from exc
+        finally:
+            encoder.close()
+        _verify(partial, p, w, h)
+        _check(cancel)
+    if progress:
+        progress(100)
+    return float(peak.group(1)) if peak else None

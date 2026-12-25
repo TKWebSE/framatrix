@@ -18,7 +18,9 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-latest]
     env:
-      QT_QPA_PLATFORM: offscreen
+      # Qt's offscreen platform finds no fonts on Windows, so Japanese captions would draw
+      # as boxes. The normal windows platform uses the installed Yu Gothic like the app does.
+      QT_QPA_PLATFORM: ${{ matrix.os == 'windows-latest' && 'windows' || 'offscreen' }}
       PYTHONUTF8: "1"
     steps:
       - uses: actions/checkout@v4

@@ -332,6 +332,67 @@ def test_ui_keyframes_play_pause_and_preview_invalidation(window, dialogs, monke
     assert not dialogs
 
 
+@pytest.mark.parametrize("zoom", [0, 2])
+def test_timeline_arrows_step_one_frame(window, zoom):
+    click(window, "addText")
+    window.findChild(QSlider, "zoom").setValue(zoom)
+    timeline = window.timeline
+    QTest.mouseClick(
+        timeline.viewport(), Qt.MouseButton.LeftButton, pos=QPoint(timeline.horizontal(10), 12)
+    )
+    assert QApplication.focusWidget() is timeline
+    assert window.frame == 10
+    for key, expected in ((Qt.Key.Key_Right, 11), (Qt.Key.Key_Left, 10), (Qt.Key.Key_Left, 9)):
+        QTest.keyClick(timeline, key)
+        assert window.frame == timeline.head == window.position.value() == expected
+        assert timeline.horizontalScrollBar().value() == 0
+
+
+def test_single_key_shortcuts_yield_to_typing(window, dialogs, monkeypatch, still):
+    import_image(window, monkeypatch, still)
+    lane = next(n for n, t in enumerate(window.project.tracks) if t.clips)
+    window.select(lane, 0)
+    window.audio.setMuted(True)
+    window.timeline.setFocus()
+    QTest.keyClick(window.timeline, Qt.Key.Key_Space)
+    settle(window)
+    wait_until(lambda: window.player.isPlaying() and window.frame >= 2, timeout=10)
+    window.timeline.setFocus()
+    QTest.keyClick(window.timeline, Qt.Key.Key_Space)
+    assert not window.player.isPlaying()
+    # Typing in a field keeps its keys.
+    field = window.findChild(QSpinBox)
+    field.setFocus()
+    QTest.keyClick(field, Qt.Key.Key_Delete)
+    assert window.project.tracks[lane].clips
+    window.timeline.setFocus()
+    QTest.keyClick(window.timeline, Qt.Key.Key_Delete)
+    assert not window.project.tracks[lane].clips
+    assert not dialogs
+
+
+def test_space_plays_after_clicking_a_button_or_check_box(window, dialogs, monkeypatch, still):
+    # Issue #29: a clicked button keeps focus, and Qt buttons press themselves on Space.
+    import_image(window, monkeypatch, still)
+    lane = next(n for n, t in enumerate(window.project.tracks) if t.clips)
+    window.select(lane, 0)
+    window.audio.setMuted(True)
+    delete = window.findChild(QAbstractButton, "deleteClip")
+    snap = window.snap
+    snapping = snap.isChecked()
+    for widget in (delete, snap, window.findChild(QListWidget, "assets")):
+        widget.setFocus()
+        QTest.keyClick(widget, Qt.Key.Key_Space)
+        settle(window)
+        wait_until(window.player.isPlaying, timeout=10)
+        widget.setFocus()
+        QTest.keyClick(widget, Qt.Key.Key_Space)
+        assert not window.player.isPlaying()
+    assert window.project.tracks[lane].clips, "Space pressed the delete button"
+    assert snap.isChecked() == snapping, "Space toggled the snap check box"
+    assert not dialogs
+
+
 def test_ui_manage_tracks_zoom_and_retime(window):
     w = window
     click(w, "addTrack")

@@ -53,7 +53,7 @@ def test_destination_check_still_protects_sources(tmp_path):
     p = Project(width=160, height=90, assets=[Asset(str(source), "image", 0, 320, 180)])
     with pytest.raises(ValueError):
         storage._destination(p, source, ".png")
-    if alias is not None:  # A linked source is still compared with the real file.
+    if alias is not None:  # Linked sources are rejected before following the link.
         p.assets[0].path = str(alias)
         with pytest.raises(ValueError):
             storage._destination(p, source, ".png")

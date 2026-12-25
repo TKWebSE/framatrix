@@ -96,11 +96,17 @@ def _destination(p, path, extension):
 
 
 def _same_file(path, src):
-    # A source on a detached or network drive cannot be the local destination.
+    if not path.exists():
+        return False
+    # Only the drive check may classify a source as detached. Do not follow a link
+    # or treat an unexpected identity-check error as permission to overwrite.
     try:
         check_drive(src)
-        return path.exists() and src.exists() and path.samefile(src)
-    except (OSError, ValueError):
+    except ValueError:
+        return False
+    try:
+        return path.samefile(local(src))
+    except (FileNotFoundError, NotADirectoryError):
         return False
 
 

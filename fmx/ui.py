@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
 from . import demo, media, render, storage
 from .controls import Inspector, Screen, button, combo, label, row, spin
 from .model import KINDS, TITLES, Clip, History, Project, Track, require, resize, retime, split, trim
+from .modes import ModeDialog, mode_name, over_short_limit
 from .style import STYLE
 from .timeline import Timeline, timecode
 
@@ -246,13 +247,18 @@ class MainWindow(QMainWindow):
 
     def monitor(self):
         self.screen = Screen()
+        self.mode = label("", "videoMode")
+        self.mode.setStyleSheet("color: #64deca; font-weight: bold;")
+        self.short_notice = label("3分を超えています。長さを変えずに書き出せます。", "shortNotice")
+        self.short_notice.setStyleSheet("color: #ffc779;")
         self.preview_size = combo(["低負荷  360p", "標準  540p", "高精細  720p"], "previewSize")
         self.preview_size.activated.connect(lambda _: self.refresh())
         self.clock = label("", "clock")
         self.duration = label("", "hint")
         self.play_btn = button(" ▶ 再生 ", "play", self.play, "初回は合成プレビューを準備します")
         return panel(
-            row(label("プレビュー", "panelTitle"), None, self.preview_size),
+            row(label("プレビュー", "panelTitle"), self.mode, None, self.preview_size),
+            self.short_notice,
             self.screen,
             row(
                 self.clock,
@@ -371,8 +377,10 @@ class MainWindow(QMainWindow):
                 self.warn(e)
 
     def new(self):
-        if self.discard():
-            self.replace(Project())
+        dialog = ModeDialog(self)
+        if dialog.exec() and self.discard():
+            self.replace(dialog.project)
+        dialog.deleteLater()
 
     def open(self):
         if not self.discard():
@@ -496,6 +504,8 @@ class MainWindow(QMainWindow):
             if w.findText(value) < 0:
                 w.addItem(value)
             w.setCurrentText(value)
+        self.mode.setText(mode_name(p))
+        self.short_notice.setVisible(over_short_limit(p))
         self.background.setText(p.background)
         self.list_assets()
         self.frame = min(max(0, p.duration - 1), self.frame)

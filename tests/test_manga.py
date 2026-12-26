@@ -92,3 +92,28 @@ def test_cleanup_on_cancel_and_racing_file(tmp_path, draft, monkeypatch):
     (folder,) = set(tmp_path.iterdir()) - before
     assert list(folder.iterdir()) == [folder / "project.fmx"]
     assert (folder / "project.fmx").read_bytes() == b"other"
+
+
+def test_shots_reuse_verified_image_even_if_original_changes(draft, tmp_path, still, app):
+    from PySide6.QtGui import QColor, QImage
+
+    from fmx.model import Clip
+    from tests.media import rgb_frames
+
+    project, _ = manga.build(draft, tmp_path, voicevox.Engine(), lambda _: None)
+    project.width, project.height = 160, 90
+    project.tracks = [project.tracks[2]]
+    project.tracks[0].clips = [Clip(start=n, asset=0, length=10) for n in (0, 10, 20)]
+    target = tmp_path / "shots.mp4"
+    original = still.read_bytes()
+
+    def change(percent):
+        if percent == 9:
+            replacement = QImage(320, 180, QImage.Format.Format_RGB32)
+            replacement.fill(QColor("blue"))
+            assert replacement.save(str(still))
+        if percent == 66:
+            still.write_bytes(original)
+
+    render.render(project, target, progress=change)
+    assert rgb_frames(target, 160, 90, [15])[15][3 * (45 * 160 + 80)] > 200

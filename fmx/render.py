@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import replace
 from fractions import Fraction
+from pathlib import Path
 from threading import Event, Lock, Thread
 
 from PySide6.QtCore import QRectF, Qt
@@ -279,7 +280,7 @@ def _probe(path, cached):
     return asset
 
 
-def _refresh(p, cancel, index=None):
+def _refresh(p, cancel, index=None, scratch=None):
     # A still frame (index given) may reuse probes. Export (index None) always probes again.
     used = {
         c.asset
@@ -291,20 +292,25 @@ def _refresh(p, cancel, index=None):
     missing = []
     for i in sorted(used):
         _check(cancel)
+        asset = p.assets[i]
+        path = asset.path
+        if asset.image_digest:
+            # Repeated shots must reuse the same verified bytes throughout a full render.
+            snapshot = scratch / f"scene-{i}{Path(path).suffix}" if scratch else None
+            require(
+                storage.image_digest(path, snapshot) == asset.image_digest,
+                "確認後に画像が変更されました。元の画像に戻すか、再生成してください。",
+            )
+            if snapshot:
+                require(asset.credit.confirmed, "画像の利用条件を再確認してください。")
+                path = str(snapshot)
         try:
-            current = _probe(p.assets[i].path, cached=index is not None)
+            current = _probe(path, cached=index is not None)
         except ValueError as error:
             missing.append((p.assets[i].path, error))
             continue
         require(current.kind == p.assets[i].kind, "素材の種類が変わりました。再リンクしてください")
         require(current.audio == p.assets[i].audio, "素材の音声の有無が変わりました。再リンクしてください")
-        if p.assets[i].image_digest:
-            require(
-                storage.image_digest(current.path) == p.assets[i].image_digest,
-                "確認後に画像が変更されました。元の画像に戻すか、再生成してください。",
-            )
-            if index is None:
-                require(p.assets[i].credit.confirmed, "画像の利用条件を再確認してください。")
         p.assets[i] = current
     if len(missing) == 1:
         raise missing[0][1]
@@ -396,8 +402,8 @@ def render(project, path, *, overwrite=False, cancel=None, progress=None, crf=20
         number(bitrate, 100, 100000, True, "ビットレート", " kbps")
     w, h = dimensions(p, width)
     _check(cancel)
-    with storage.output(p, path, ".mp4", overwrite) as partial:
-        _refresh(p, cancel)
+    with storage.output(project, path, ".mp4", overwrite) as partial:
+        _refresh(p, cancel, scratch=partial.parent)
         encoders = media.run("ffmpeg", ["-encoders"])
         require(
             b" libx264 " in encoders and b" aac " in encoders,

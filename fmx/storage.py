@@ -84,13 +84,16 @@ def local(value):
     return path
 
 
-def image_digest(path):
+def image_digest(path, snapshot=None):
     path = local(path)
     limit = 32 * 1024**2
     require(path.is_file() and 0 < path.stat().st_size <= limit, "32 MiB 以下の画像を指定してください。")
     with path.open("rb") as stream:
         data = stream.read(limit + 1)
     require(0 < len(data) <= limit, "画像のサイズが不正です。")
+    if snapshot is not None:
+        with local(snapshot).open("xb") as out:
+            out.write(data)
     return hashlib.sha256(data).hexdigest()
 
 

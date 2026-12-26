@@ -15,7 +15,7 @@ QCheckBox::indicator:checked { background:#63ddc8; border:1px solid #63ddc8; }
 QPushButton:hover, QComboBox:hover { background:#343e50; }
 QPushButton:pressed { background:#364e5c; }
 QPushButton:disabled, QTabBar::tab:disabled { color:#69768b; }
-QPushButton#exportVideo, QPushButton#applyClip:enabled, QPushButton#play {
+QPushButton#generateVoice:enabled, QPushButton#exportVideo, QPushButton#applyClip:enabled, QPushButton#play {
   background:#64deca; color:#0c2526; font-weight:bold; border:1px solid #64deca;
 }
 QPushButton#exportVideo:hover, QPushButton#applyClip:hover, QPushButton#play:hover { background:#8df2db; }

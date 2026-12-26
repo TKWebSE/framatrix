@@ -29,6 +29,8 @@ class VoiceDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.setSpacing(9)
         self.script = QPlainTextEdit()
+        self.script.setAcceptDrops(False)
+        self.script.viewport().setAcceptDrops(False)
         self.script.setObjectName("script")
         self.script.setPlaceholderText("読み上げる台本を入力してください")
         self.count = label("", "hint")

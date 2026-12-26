@@ -167,6 +167,7 @@ def prepare(editor, engine):
     click(editor, "voicevox")
     dlg = editor.voice_dialog
     assert dlg.isVisible()
+    assert not dlg.script.acceptDrops() and not dlg.script.viewport().acceptDrops()
     dlg.findChild(QPlainTextEdit, "script").setPlainText(SCRIPT)
     assert not engine.calls
     click(dlg, "loadSpeakers", wait=False)

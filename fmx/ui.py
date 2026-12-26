@@ -107,6 +107,11 @@ class MainWindow(QMainWindow):
         self.setStyleSheet(STYLE)
         self.resize(1380, 900)
         self.build()
+        # Text editors and their viewports can otherwise accept Explorer's MoveAction.
+        # Only the main window may negotiate a file drop.
+        for child in self.findChildren(QWidget):
+            child.setAcceptDrops(False)
+        self.setAcceptDrops(True)
         self.refresh()
 
     @property
@@ -162,7 +167,9 @@ class MainWindow(QMainWindow):
         self.main.addWidget(self.editor())
         self.main.setSizes([460, 330])
         shell.addWidget(self.main)
-        self.status = label("素材を取り込んで、タイムラインに配置してください。", "hint")
+        self.status = label(
+            "素材をドロップするか「取り込み」で選び、タイムラインに配置してください。", "hint"
+        )
         self.status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.peak = label("ピーク   —", "hint")
@@ -220,6 +227,7 @@ class MainWindow(QMainWindow):
     def library(self):
         self.assets = QListWidget()
         self.assets.setObjectName("assets")
+        self.assets.setToolTip("エクスプローラーから動画・画像・音声をここにドロップできます。")
         self.assets.itemDoubleClicked.connect(lambda _: self.add())
         self.assets.setMinimumSize(185, 75)
         self.sizes = combo([f"{w} × {h}" for w, h in SIZES], "resolution")
@@ -417,17 +425,65 @@ class MainWindow(QMainWindow):
     def import_files(self):
         paths, _ = QFileDialog.getOpenFileNames(self, "素材を取り込む", "", FILTER)
         if paths:
+            self.import_paths(paths)
 
-            def inspect(stop, report):
-                assets = []
-                for i, path in enumerate(paths):
-                    if stop.is_set():
-                        raise render.Cancelled()
-                    assets.append(media.probe(path))
-                    report((i + 1) * 100 // len(paths))
-                return assets
+    def import_paths(self, paths):
+        def inspect(stop, report):
+            assets = []
+            for i, path in enumerate(paths):
+                if stop.is_set():
+                    raise render.Cancelled()
+                assets.append(media.probe(path))
+                report((i + 1) * 100 // len(paths))
+            return assets
 
-            self.launch("取り込み", inspect)
+        self.launch("取り込み", inspect)
+
+    def _drop_paths(self, event):
+        event.ignore()
+        if self.closing or not self.main.isEnabled() or QApplication.activeModalWidget() is not None:
+            return
+        if not event.possibleActions() & Qt.DropAction.CopyAction or not event.mimeData().hasUrls():
+            return
+        urls = event.mimeData().urls()
+        if not urls:
+            return
+        # Check syntax only here. The import worker validates drives, links and files.
+        paths = []
+        try:
+            require(len(self.project.assets) + len(urls) <= 5000, "素材は合計5000件までです")
+            for url in urls:
+                require(
+                    url.isValid()
+                    and url.isLocalFile()
+                    and not url.authority()
+                    and not url.hasQuery()
+                    and not url.hasFragment(),
+                    "PC 内の素材ファイルをドロップしてください",
+                )
+                path = storage.check_path(url.toLocalFile())
+                require(path.suffix.lower() in storage.MEDIA, f"非対応の素材形式です: {path.name}")
+                paths.append(str(path))
+        except ValueError as error:
+            self.message(str(error))
+            return
+
+        # Explorer may propose Move. Never authorize removal of the source files.
+        event.setDropAction(Qt.DropAction.CopyAction)
+        event.accept()
+        return paths
+
+    def dragEnterEvent(self, event):
+        self.dragMoveEvent(event)
+
+    def dragMoveEvent(self, event):
+        if self._drop_paths(event):
+            event.accept(self.rect())
+
+    def dropEvent(self, event):
+        paths = self._drop_paths(event)
+        if paths:
+            self.import_paths(paths)
 
     def relink(self):
         i = self.assets.currentRow()

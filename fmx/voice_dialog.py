@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 
 from . import voicevox
 from .controls import button, combo, label, row
+from .model import Credit
 
 TERMS = "https://voicevox.hiroshiba.jp/term/"
 
@@ -128,6 +129,7 @@ class VoiceDialog(QDialog):
             self.script.toPlainText(),
             self.styles.currentData()[1],
             filename,
+            Credit(notice=self.credit.text(), terms=TERMS, source="https://voicevox.hiroshiba.jp/"),
         )
         self.run("音声を生成", lambda stop, report: voicevox.generate(*args))
 

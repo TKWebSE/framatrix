@@ -10,7 +10,7 @@ from dataclasses import asdict, fields
 from pathlib import Path, PureWindowsPath
 from tempfile import mkdtemp
 
-from .model import Asset, Clip, Key, Project, Track, require, validate
+from .model import Asset, Clip, Credit, Key, Project, Track, require, validate
 
 MEDIA = {
     ".png",
@@ -236,7 +236,14 @@ def _rename_new(partial, path):
 
 def save(project, path, overwrite=False):
     validate(project)
-    data = json.dumps(asdict(project), ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
+    record = asdict(project)
+    # Keep files without attribution byte-compatible with the original schema.
+    if project.font_credit == Credit():
+        del record["font_credit"]
+    for obj, asset in zip(record["assets"], project.assets, strict=True):
+        if asset.credit == Credit():
+            del obj["credit"]
+    data = json.dumps(record, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
     require(len(data) <= MAX_BYTES, "プロジェクトが大きすぎます")
     with output(project, path, ".fmx", overwrite) as partial:
         with partial.open("xb") as f:
@@ -246,6 +253,9 @@ def save(project, path, overwrite=False):
 
 
 def _record(cls, item, **children):
+    if type(item) is dict and cls in (Project, Asset):
+        key = "font_credit" if cls is Project else "credit"
+        item[key] = _record(Credit, item[key]) if key in item else Credit()
     require(
         type(item) is dict and item.keys() == {f.name for f in fields(cls)},
         "プロジェクトの項目に過不足があります",

@@ -7,6 +7,17 @@ from copy import deepcopy
 from dataclasses import dataclass, field, replace
 
 
+@dataclass(frozen=True)
+class Credit:
+    author: str = ""
+    source: str = ""
+    terms: str = ""
+    conditions: str = ""
+    notice: str = ""
+    parent_id: str = ""
+    confirmed: bool = False
+
+
 @dataclass
 class Asset:
     path: str
@@ -15,6 +26,7 @@ class Asset:
     width: int = 0
     height: int = 0
     audio: bool = False
+    credit: Credit = field(default_factory=Credit)
 
 
 @dataclass
@@ -94,6 +106,8 @@ class Project:
     assets: list[Asset] = field(default_factory=list)
     tracks: list[Track] = field(default_factory=lambda: [Track(k, v) for k, v in TITLES.items()])
 
+    font_credit: Credit = field(default_factory=Credit)
+
     @property
     def duration(self):
         return max((c.end for t in self.tracks for c in t.clips), default=0)
@@ -126,6 +140,40 @@ def check_color(color):
     )
 
 
+def validate_credit(c):
+    from urllib.parse import urlsplit
+
+    require(type(c) is Credit and type(c.confirmed) is bool)
+    for value, limit in (
+        (c.author, 160),
+        (c.source, 1024),
+        (c.terms, 1024),
+        (c.conditions, 2000),
+        (c.notice, 2000),
+        (c.parent_id, 128),
+    ):
+        string(value, limit)
+        require(all(ch.isprintable() or ch in "　\n" for ch in value), "クレジットに制御文字は使えません")
+    for value in (c.source, c.terms):
+        if value:
+            try:
+                url = urlsplit(value)
+                port = url.port
+            except ValueError:
+                raise ValueError("出典または規約の URL が不正です") from None
+            require(
+                url.scheme in ("http", "https")
+                and port != 0
+                and url.hostname
+                and url.username is None
+                and not any(ch.isspace() or ch == "\\" for ch in value),
+                "出典と規約には http または https の URL を指定してください",
+            )
+    require(
+        all("\n" not in v for v in (c.author, c.parent_id)), "作者名と親作品 ID は1行で入力してください"
+    )
+
+
 def validate(p):
     from .storage import MEDIA, check_path
 
@@ -137,7 +185,9 @@ def validate(p):
     check_color(p.background)
     require(type(p.tracks) is list and len(p.tracks) <= 256)
     require(type(p.assets) is list and len(p.assets) <= 5000)
+    validate_credit(p.font_credit)
     for a in p.assets:
+        validate_credit(a.credit)
         string(a.path, 4096)
         require(check_path(a.path).suffix.lower() in MEDIA, "非対応の素材形式です")
         require(a.kind in ("image", "video", "audio") and type(a.audio) is bool)

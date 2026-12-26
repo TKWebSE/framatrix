@@ -1,5 +1,6 @@
 """Desktop shell. Only immutable history snapshots cross the worker boundary."""
 
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -27,7 +28,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import demo, media, render, storage
+from . import credits, demo, media, render, storage
 from .controls import Inspector, Screen, button, combo, label, row, spin
 from .model import KINDS, TITLES, Clip, History, Project, Track, require, resize, retime, split, trim
 from .style import STYLE
@@ -173,7 +174,10 @@ class MainWindow(QMainWindow):
         self.stop = button("中止", "cancelJob", self.cancel)
         self.stop.hide()
         self.progress.hide()
-        shell.addWidget(row(self.status, self.peak, self.progress, self.stop))
+        self.export_notes = None
+        self.show_notes = button("概要欄のクレジット", "exportCredits", self.show_export_credits)
+        self.show_notes.hide()
+        shell.addWidget(row(self.status, self.show_notes, self.peak, self.progress, self.stop))
         for hotkey, action in (
             ("Ctrl+S", self.save),
             ("Ctrl+O", self.open),
@@ -234,7 +238,12 @@ class MainWindow(QMainWindow):
         self.fps.activated.connect(lambda _: self.settings())
         self.background.editingFinished.connect(self.settings)
         return panel(
-            row(label("素材", "panelTitle"), None, button("＋ 取り込み", "importMedia", self.import_files)),
+            row(
+                label("素材", "panelTitle"),
+                None,
+                button("クレジット", "editCredits", self.edit_credits, "選択中の素材・字幕フォントの情報"),
+                button("＋ 取り込み", "importMedia", self.import_files),
+            ),
             self.assets,
             row(
                 button("再リンク", "relink", self.relink),
@@ -417,6 +426,21 @@ class MainWindow(QMainWindow):
         except (ValueError, OSError) as e:
             self.warn(e)
 
+    def edit_credits(self):
+        dialog = credits.EditCredits(self, self.assets.currentRow())
+        dialog.exec()
+        dialog.deleteLater()
+
+    def show_export_credits(self):
+        if self.export_notes is not None:
+            dialog = credits.ExportCredits(self, self.export_notes)
+            dialog.exec()
+            dialog.deleteLater()
+
+    def clear_export_credits(self):
+        self.export_notes = None
+        self.show_notes.hide()
+
     def narrate(self):
         self.autoplay = False
         self.player.pause()
@@ -501,6 +525,7 @@ class MainWindow(QMainWindow):
             self.refresh()
 
     def refresh(self, switch=False):
+        self.clear_export_credits()
         self.invalidate()
         self.update_title()
         self.undo_btn.setEnabled(bool(self.history.past))
@@ -763,6 +788,7 @@ class MainWindow(QMainWindow):
         except (OSError, ValueError) as e:
             return self.warn(e)
         if result:
+            self.clear_export_credits()
             path, overwrite = result
             i = self.quality.currentIndex()
             crf = [17, 21, 26, 20][i]
@@ -853,6 +879,7 @@ class MainWindow(QMainWindow):
 
             def link(p):
                 require(p.assets[i].kind == a.kind, "同じ種類の素材を選んでください")
+                a.credit = replace(p.assets[i].credit, confirmed=False)
                 p.assets[i] = a
 
             if self.edit(link):
@@ -866,6 +893,11 @@ class MainWindow(QMainWindow):
                 self.message("プレビューの準備ができました")
                 self.player.setSource(QUrl.fromLocalFile(str(path)))
             else:
+                self.export_notes = credits.report(self.project)
+                _, warnings = self.export_notes
+                suffix = f"  ⚠ 要確認 {len(warnings)}件" if warnings else ""
+                self.show_notes.setText("概要欄のクレジット" + suffix)
+                self.show_notes.show()
                 self.message(f"書き出しました   {path}")
 
     def closeEvent(self, event):

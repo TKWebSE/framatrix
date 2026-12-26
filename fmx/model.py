@@ -240,6 +240,7 @@ def validate(p):
     if p.promotion is not None:
         validate_promotion(p.promotion)
     validate_credit(p.font_credit)
+    require(sum(bool(a.image_digest) for a in p.assets) <= 5, "テンプレートの確認済み画像は5枚までです")
     for a in p.assets:
         validate_credit(a.credit)
         string(a.image_digest, 64)

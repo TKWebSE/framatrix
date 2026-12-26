@@ -117,3 +117,10 @@ def test_shots_reuse_verified_image_even_if_original_changes(draft, tmp_path, st
 
     render.render(project, target, progress=change)
     assert rgb_frames(target, 160, 90, [15])[15][3 * (45 * 160 + 80)] > 200
+
+
+def test_tampered_project_cannot_allocate_unlimited_snapshots(draft, tmp_path):
+    template, _ = manga.build(draft, tmp_path, voicevox.Engine(), lambda _: None)
+    template.assets *= 6
+    with pytest.raises(ValueError, match="5枚"):
+        storage.project_bytes(template)

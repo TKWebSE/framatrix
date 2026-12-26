@@ -298,6 +298,13 @@ def _refresh(p, cancel, index=None):
             continue
         require(current.kind == p.assets[i].kind, "素材の種類が変わりました。再リンクしてください")
         require(current.audio == p.assets[i].audio, "素材の音声の有無が変わりました。再リンクしてください")
+        if p.assets[i].image_digest:
+            require(
+                storage.image_digest(current.path) == p.assets[i].image_digest,
+                "確認後に画像が変更されました。元の画像に戻すか、再生成してください。",
+            )
+            if index is None:
+                require(p.assets[i].credit.confirmed, "画像の利用条件を再確認してください。")
         p.assets[i] = current
     if len(missing) == 1:
         raise missing[0][1]

@@ -104,7 +104,7 @@ def mora(raw):
     return result
 
 
-def query_body(obj):
+def query_body(obj, speed=None):
     """Rebuild only synthesis fields, excluding arbitrary metadata and kana."""
     check(isinstance(obj, dict))
     phrases = obj.get("accent_phrases")
@@ -141,6 +141,9 @@ def query_body(obj):
     }
     check(type(obj.get("outputStereo")) is bool)
     check(type(obj.get("outputSamplingRate")) is int and 8000 <= obj["outputSamplingRate"] <= 96000)
+    if speed is not None:
+        check(type(speed) in (int, float) and 0.8 <= speed <= 1.2)
+        body["speedScale"] = speed
     if obj.get("pauseLength") is not None:
         body["pauseLength"] = numeric(obj, "pauseLength", 0, 5)
     if "pauseLengthScale" in obj:
@@ -255,12 +258,12 @@ class Engine:
     def speakers(self):
         return styles(decode(self._request("GET", "/speakers")))
 
-    def synthesize(self, text, style_id):
+    def synthesize(self, text, style_id, *, speed=None):
         if not valid_script(text):
             raise VoiceError(f"台本は1〜{MAX_TEXT}文字で入力してください。")
         check_id(style_id)
         params = urlencode({"text": text, "speaker": style_id})
-        body = query_body(decode(self._request("POST", "/audio_query?" + params)))
+        body = query_body(decode(self._request("POST", "/audio_query?" + params)), speed)
         wav = self._request("POST", f"/synthesis?speaker={style_id}", body, audio=True)
         duration(wav)
         return wav

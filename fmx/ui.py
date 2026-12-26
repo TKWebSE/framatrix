@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
 
 from . import credits, demo, media, render, storage
 from .controls import Inspector, Screen, button, combo, label, row, spin
+from .manga_dialog import MangaDialog
 from .model import KINDS, TITLES, Clip, History, Project, Track, require, resize, retime, split, trim
 from .style import STYLE
 from .timeline import Timeline, timecode
@@ -88,6 +89,7 @@ class MainWindow(QMainWindow):
         self.file_revision = None
         self.lane, self.index = -1, -1
         self.frame = 0
+        self.manga_dialog = None
         self.voice_dialog = None
         self.job = self.pending = None
         self.closing = False
@@ -141,6 +143,7 @@ class MainWindow(QMainWindow):
             button("開く", "openProject", self.open),
             button("保存", "save", self.save),
             button("別名で保存", "saveAs", lambda: self.save(True)),
+            button("自動生成モード", "autoGenerate", self.auto_generate),
             button("サンプル", "demo", self.sample, "選択先に編集用の無音サンプルを作成"),
             None,
             self.quality,
@@ -426,6 +429,27 @@ class MainWindow(QMainWindow):
         except (ValueError, OSError) as e:
             self.warn(e)
 
+    def auto_generate(self):
+        self.autoplay = False
+        self.player.pause()
+        dialog = self.manga_dialog = MangaDialog(self, Worker)
+        dialog.finished.connect(self.manga_finished)
+        dialog.open()
+
+    def manga_finished(self, accepted):
+        dialog, self.manga_dialog = self.manga_dialog, None
+        dialog.deleteLater()
+        if accepted:
+            project, path = dialog.result_project
+            if not self.discard():
+                self.message(f"編集中の内容を保持しました。生成済みの作品はこちらです    {path}")
+                return
+            try:
+                self.replace(project, path)
+                self.message(f"生成しました。説明欄.txt とプロジェクトの保存先    {path.parent}")
+            except (ValueError, OSError) as error:
+                self.warn(error)
+
     def edit_credits(self):
         dialog = credits.EditCredits(self, self.assets.currentRow())
         dialog.exec()
@@ -473,7 +497,19 @@ class MainWindow(QMainWindow):
             return self.message("一覧から素材を選択してください")
         path, _ = QFileDialog.getOpenFileName(self, "素材を再リンク", "", FILTER)
         if path:
-            self.launch("再リンク", lambda stop, report: (i, media.probe(path)))
+            original = self.project.assets[i]
+
+            def inspect(stop, report):
+                asset = media.probe(path)
+                if original.image_digest:
+                    require(
+                        storage.image_digest(path) == original.image_digest,
+                        "確認した画像と内容が違います。別の画像を使う場合は再生成してください。",
+                    )
+                    asset.image_digest = original.image_digest
+                return i, asset
+
+            self.launch("再リンク", inspect)
 
     def remove_asset(self):
         idx = self.assets.currentRow()
@@ -901,6 +937,10 @@ class MainWindow(QMainWindow):
                 self.message(f"書き出しました   {path}")
 
     def closeEvent(self, event):
+        if self.manga_dialog is not None:
+            self.manga_dialog.reject()
+            event.ignore()
+            return
         if self.voice_dialog is not None:
             self.voice_dialog.reject()
             event.ignore()

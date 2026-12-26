@@ -1,6 +1,7 @@
 """Local paths, strict project schema and transactional writes."""
 
 import errno
+import hashlib
 import json
 import os
 import shutil
@@ -10,7 +11,7 @@ from dataclasses import asdict, fields
 from pathlib import Path, PureWindowsPath
 from tempfile import mkdtemp
 
-from .model import Asset, Clip, Credit, Key, Project, Track, require, validate
+from .model import Asset, Clip, Credit, Key, Project, Promotion, Track, require, validate
 
 MEDIA = {
     ".png",
@@ -81,6 +82,16 @@ def local(value):
     path = check_drive(check_path(value))
     require(not linked(path), "リンクやジャンクションではなく実ファイルを選択してください")
     return path
+
+
+def image_digest(path):
+    path = local(path)
+    limit = 32 * 1024**2
+    require(path.is_file() and 0 < path.stat().st_size <= limit, "32 MiB 以下の画像を指定してください。")
+    with path.open("rb") as stream:
+        data = stream.read(limit + 1)
+    require(0 < len(data) <= limit, "画像のサイズが不正です。")
+    return hashlib.sha256(data).hexdigest()
 
 
 def available(path):
@@ -234,17 +245,26 @@ def _rename_new(partial, path):
     raise OSError(code, os.strerror(code), path)
 
 
-def save(project, path, overwrite=False):
+def project_bytes(project):
     validate(project)
     record = asdict(project)
+    if project.promotion is None:
+        del record["promotion"]
     # Keep files without attribution byte-compatible with the original schema.
     if project.font_credit == Credit():
         del record["font_credit"]
     for obj, asset in zip(record["assets"], project.assets, strict=True):
+        if not asset.image_digest:
+            del obj["image_digest"]
         if asset.credit == Credit():
             del obj["credit"]
     data = json.dumps(record, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
     require(len(data) <= MAX_BYTES, "プロジェクトが大きすぎます")
+    return data
+
+
+def save(project, path, overwrite=False):
+    data = project_bytes(project)
     with output(project, path, ".fmx", overwrite) as partial:
         with partial.open("xb") as f:
             f.write(data)
@@ -253,6 +273,11 @@ def save(project, path, overwrite=False):
 
 
 def _record(cls, item, **children):
+    if type(item) is dict and cls is Asset:
+        item.setdefault("image_digest", "")
+    if type(item) is dict and cls is Project:
+        promo = item.get("promotion")
+        item["promotion"] = _record(Promotion, promo) if promo is not None else None
     if type(item) is dict and cls in (Project, Asset):
         key = "font_credit" if cls is Project else "credit"
         item[key] = _record(Credit, item[key]) if key in item else Credit()

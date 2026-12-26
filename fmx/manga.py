@@ -1,0 +1,264 @@
+"""Local, permission-gated manga presentation. No scraping or remote assets."""
+
+import os
+from contextlib import suppress
+from dataclasses import dataclass
+from pathlib import Path
+from tempfile import mkdtemp
+
+from . import credits, media, storage, voicevox
+from .model import (
+    Asset,
+    Clip,
+    Credit,
+    Key,
+    Project,
+    Promotion,
+    Track,
+    require,
+    validate,
+    validate_promotion,
+)
+
+DEFAULT_LINES = (
+    "もしも、夜空の星を手紙にして、大切な人に届けられたら。あなたは誰に、何を伝えますか。",
+    "『星を届ける夜』。ジャンルはファンタジーです。",
+    "舞台は、夜になると小さな星が降ってくる港町。配達人のユイは、宛先の消えた星を一つ拾います。手がかりは、遠くの灯台を描いた古い切手だけ。",
+    "見どころは、旅の途中で出会う人たちの記憶が、一枚の絵のようにつながっていくところ。最初のページに描かれた灯台にも、ぜひ注目してください。",
+    "この星が最後に誰のもとへ届くのか。物語の続きも気になりますね。詳しくは動画の説明欄のURLから。",
+)
+FPS = 30
+TOTAL = 60 * FPS
+
+
+@dataclass(frozen=True)
+class Draft:
+    title: str
+    genre: str
+    lines: tuple[str, ...]
+    images: tuple[str, ...]
+    confirmed: bool
+    work_url: str
+    referral: str
+    style_id: int | None
+    speaker: str
+    speed: float
+    cover: bool
+    digests: tuple[str, ...] = ()
+
+
+class ImageChanged(ValueError):
+    pass
+
+
+def image_digest(path):
+    try:
+        return storage.image_digest(path)
+    except (ValueError, OSError):
+        raise ImageChanged("32 MiB 以下のローカル画像を選び直してください。") from None
+
+
+def _verify_images(draft):
+    if len(draft.images) != len(draft.digests):
+        raise ImageChanged("画像を選び直してください。")
+    for path, digest in zip(draft.images, draft.digests, strict=True):
+        if image_digest(path) != digest:
+            raise ImageChanged("確認後に素材が変更されました。画像を選び直してください。")
+
+
+def _images(draft, engine):
+    require(draft.confirmed is True, "画像の利用条件を確認してください。")
+    require(1 <= len(draft.images) <= 5, "使用できる画像を1〜5枚選んでください。")
+    _verify_images(draft)
+    result = []
+    for raw, digest in zip(draft.images, draft.digests, strict=True):
+        engine.checkpoint()
+        path = storage.local(raw)
+        require(
+            path.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
+            and path.is_file()
+            and path.stat().st_size <= 32 * 1024**2,
+            "32 MiB 以下のローカル画像を選んでください。",
+        )
+        asset = media.probe(path)
+        require(asset.kind == "image", "静止画を指定してください。")
+        # Decode one frame with the same file-only input restrictions as export.
+        media.run("ffmpeg", ["-xerror", *media.input_args(path), "-frames:v", "1", "-f", "null", "-"])
+        asset.credit = Credit(confirmed=True)
+        asset.image_digest = digest
+        result.append(asset)
+    return result
+
+
+def _lengths(lines, frames):
+    # No time compression. Allocate room for reading and rests after each utterance.
+    minimum = [max(n + 6, 60, len(line) * 3) for line, n in zip(lines, frames, strict=True)]
+    spare = TOTAL - sum(minimum)
+    require(spare >= 0, "60秒に収まりません。台本を短くして再生成してください。")
+    weight = sum(map(len, lines))
+    lengths = [n + spare * len(line) // weight for n, line in zip(minimum, lines, strict=True)]
+    lengths[-1] += TOTAL - sum(lengths)
+    return lengths
+
+
+def _wrap(text, width):
+    """Balance line lengths, preferring punctuation and keeping short Latin words intact."""
+    # Find the cheapest suffix for each possible break. The script is at most 100 characters.
+    best = {len(text): (0, [])}
+    for start in reversed(range(len(text))):
+        choices = []
+        for end in range(start + 1, min(start + width, len(text)) + 1):
+            cost, rows = best[end]
+            cost += (width - (end - start)) ** 2 + 15
+            if end < len(text):
+                left, right = text[end - 1], text[end]
+                if right in "。！？、』」）" or left in "『「（":
+                    cost += 150
+                if left in "。！？、":
+                    cost -= 28
+                if left.isascii() and left.isalnum() and right.isascii() and right.isalnum():
+                    cost += 100
+            choices.append((cost, [text[start:end], *rows]))
+        best[start] = min(choices)
+    return best[0][1]
+
+
+def _captions(track, line, start, span):
+    rows = _wrap(" ".join(line.split()), 13)
+    groups = ["\n".join(rows[i : i + 2]) for i in range(0, len(rows), 2)]
+    weight = sum(map(len, groups))
+    elapsed = 0
+    for i, part in enumerate(groups):
+        offset = i + (span - len(groups)) * elapsed // weight
+        elapsed += len(part)
+        track.clips.append(
+            Clip(
+                text=part,
+                start=start + offset,
+                length=i + 1 + (span - len(groups)) * elapsed // weight - offset,
+                y=505,
+                size=61,
+                outline=3,
+            )
+        )
+
+
+def _compose(draft, project, root, audio):
+    titles, subtitles, pictures, voices = (
+        Track("subtitle", "作品名・案内"),
+        Track("subtitle", "字幕"),
+        Track("video", "紹介画像"),
+        Track("narration", "ナレーション"),
+    )
+    project.tracks = [titles, subtitles, pictures, voices, Track("bgm", "BGM")]
+    titles.clips.append(Clip(text="PR  /  広告", length=TOTAL, y=-794, x=-333, size=37, color="#ffdf84"))
+    frames = [(len(data) - 44) * FPS // (voicevox.RATE * 2) for data in audio] or [0] * 5
+    lengths = _lengths(draft.lines, frames)
+    image_count = len(project.assets)
+    start = 0
+    for i, (line, length) in enumerate(zip(draft.lines, lengths, strict=True)):
+        # Fit leaves the whole page visible. Only animate a crop with explicit permission.
+        zoom = 1.065 if draft.cover else 0.96
+        pan = (-22 if i % 2 else 22) if draft.cover else 0
+        keys = [Key(0, -pan, 0, zoom, 1), Key(length - 1, pan, 0, zoom + 0.04, 1)]
+        if i % 2:
+            keys[0].scale, keys[1].scale = keys[1].scale, keys[0].scale
+        pictures.clips.append(
+            Clip(asset=i % image_count, start=start, length=length, cover=draft.cover, keys=keys)
+        )
+        headline = "詳しくは説明欄の\nURLから" if i == 4 else "\n".join(_wrap(draft.title, 12))
+        titles.clips.append(
+            Clip(
+                text=headline,
+                start=start,
+                length=length,
+                size=69,
+                y=-596,
+                color="#ffdf84" if i == 4 else "#ffffff",
+            )
+        )
+        _captions(subtitles, line, start, frames[i] or length)
+        if audio:
+            path = root / f"voice-{i + 1:02}.wav"
+            credit = Credit(
+                notice=f"VOICEVOX:{draft.speaker}",
+                source="https://voicevox.hiroshiba.jp/",
+                terms="https://voicevox.hiroshiba.jp/term/",
+            )
+            voices.clips.append(Clip(asset=len(project.assets), start=start, length=frames[i]))
+            project.assets.append(
+                Asset(str(path), "audio", voicevox.duration(audio[i]), audio=True, credit=credit)
+            )
+        start += length
+    validate(project)
+
+
+def build(draft, folder, engine, report):
+    """Finish validation and synthesis before creating a unique private output folder."""
+    parent = storage.local(folder)
+    require(parent.is_dir(), "ローカルの保存先フォルダを選んでください。")
+    promotion = Promotion(draft.title, draft.genre, draft.work_url, draft.referral)
+    validate_promotion(promotion)
+    require(
+        len(draft.lines) == 5
+        and all(voicevox.valid_script(line) and len(line) <= 100 for line in draft.lines),
+        "台本の各場面に1〜100文字を入力してください。",
+    )
+    require(type(draft.cover) is bool)
+    require(type(draft.speed) in (float, int) and 0.8 <= draft.speed <= 1.2, "話速は0.8〜1.2倍です。")
+    images = _images(draft, engine)
+    project = Project(
+        width=1080, height=1920, fps=FPS, assets=images, promotion=promotion, background="#101a30"
+    )
+    audio = []
+    report(10)
+    if draft.style_id is not None:
+        voicevox.name(draft.speaker)
+        for i, line in enumerate(draft.lines):
+            engine.checkpoint()
+            wav = engine.synthesize(line, draft.style_id, speed=draft.speed)
+            require(voicevox.duration(wav) >= 0.2, "音声が短すぎます。台本を確認してください。")
+            audio.append(wav)
+            require(
+                sum(len(data) - 44 for data in audio) <= 60 * voicevox.RATE * 2,
+                "音声が60秒を超えました。台本を短くしてください。",
+            )
+            report(20 + 14 * i)
+
+    engine.checkpoint()
+    _verify_images(draft)
+    root = Path(mkdtemp(prefix="FMX-manga-", dir=storage.local(parent)))
+    created = []
+    try:
+        _compose(draft, project, root, audio)
+        text, warnings = credits.report(project)
+        if warnings:
+            text += (
+                f"\n\n【下書き】公開前にアプリでクレジット等の要確認 {len(warnings)} 件を確認してください。"
+            )
+        path = root / "project.fmx"
+        outputs = [(root / f"voice-{i + 1:02}.wav", data) for i, data in enumerate(audio)]
+        outputs.extend(
+            [(root / "説明欄.txt", text.encode("utf-8")), (path, storage.project_bytes(project))]
+        )
+        for target, data in outputs:
+            engine.checkpoint()
+            with storage.local(target).open("xb") as out:
+                try:
+                    out.write(data)
+                    out.flush()
+                    os.fsync(out.fileno())
+                finally:
+                    created.append((target, os.fstat(out.fileno())))
+        engine.checkpoint()
+        report(100)
+        return project, path
+    except Exception:
+        # Do not recursively remove unexpected files, or follow substituted paths.
+        for target, before in reversed(created):
+            with suppress(OSError, ValueError):
+                storage.unchanged(before, storage.local(target).stat())
+                target.unlink()
+        with suppress(OSError, ValueError):
+            storage.local(root).rmdir()
+        raise

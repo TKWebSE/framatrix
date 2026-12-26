@@ -46,6 +46,15 @@ def used(project):
 def report(project):
     entries = {}
     warnings = []
+    if project.promotion:
+        promo = project.promotion
+        url = promo.referral or "【紹介URL未入力・公開前に差し替え】"
+        header = f"【広告・アフィリエイト】\n『{promo.title}』  {promo.genre}\n詳しくはこちら\n{url}"
+        if promo.work_url and promo.work_url != promo.referral:
+            header += f"\n作品ページ  {promo.work_url}"
+        entries[header] = None
+        if not promo.referral:
+            warnings.append("紹介 URL が未入力です")
     for title, credit in used(project):
         missing = []
         if not credit.notice.strip():

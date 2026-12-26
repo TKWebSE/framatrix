@@ -174,7 +174,8 @@ def test_narrated_scenes_credits_and_reopen(window, manga, engine, output, still
     assert window.project == edited
     project_path = window.path
     click(window, "save")
-    click(window, "newProject")
+    click(window, "undo")
+    assert window.project != edited
     choose(monkeypatch, "getOpenFileName", project_path)
     click(window, "openProject")
     assert window.project == edited

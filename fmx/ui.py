@@ -37,6 +37,7 @@ from .model import KINDS, TITLES, Clip, History, Project, Track, require, resize
 from .modes import ModeDialog, mode_name, over_short_limit
 from .preview import ProxyCache, source_identity
 from .scene_dialog import SceneDialog
+from .srt_dialog import SrtDialog
 from .style import STYLE
 from .timeline import Timeline, timecode
 from .voice_dialog import VoiceDialog
@@ -369,6 +370,7 @@ class MainWindow(QMainWindow):
                 self.undo_btn,
                 self.redo_btn,
                 button("＋ 字幕", "addText", lambda: self.add(True)),
+                button("SRT", "srt", self.subtitles, "SRT 字幕の取り込み・書き出し"),
                 button("分割", "splitClip", self.cut),
                 button("削除", "deleteClip", self.delete_clip),
                 self.position,
@@ -811,6 +813,11 @@ class MainWindow(QMainWindow):
             if kind != "image":
                 c.length = int(p.assets[i].duration * p.fps + 1e-6)
         self.edit(lambda work: work.tracks[lane].clips.append(c), (lane, len(p.tracks[lane].clips)))
+
+    def subtitles(self):
+        self.autoplay = False
+        self.player.pause()
+        SrtDialog(self).open()
 
     def cut(self):
         if not self.current:

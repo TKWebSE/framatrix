@@ -1,4 +1,10 @@
-STYLE = """
+"""Compatibility export for feature branches that still edit the old QSS."""
+
+from .workbench_style import STYLE as STYLE
+
+# Preserve the old literal until the already-open feature PRs are integrated.
+# All live styling is the semantic token stylesheet exported above.
+_LEGACY_STYLE = """
 QWidget { background: transparent; color: #e6ebf5; font-size: 13px; }
 QMainWindow, QDialog, QToolTip, QComboBox QAbstractItemView { background: #101218; }
 QWidget#panel { background: #191d26; border: 1px solid #292e38; border-radius: 8px; }

@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QTabWidget,
 )
 
+from fmx import ui
 from fmx.timeline import Timeline
 from fmx.ui import MainWindow
 from tests.media import probe
@@ -497,12 +498,18 @@ def test_new_project_cancel_and_keep_changes(window, monkeypatch):
     monkeypatch.setattr(
         QMessageBox, "question", lambda *args: prompts.append(args[2]) or QMessageBox.StandardButton.No
     )
-    new_project(w, "cancelMode")
-    assert w.project is previous and w.history.past and not prompts
-    new_project(w, "shortVideo")
+    # The unsaved edit is settled first. A refusal never reaches the mode choice.
+    monkeypatch.setattr(ui, "ModeDialog", lambda *_: pytest.fail("mode offered before the question"))
+    click(w, "newProject")
     assert w.project is previous and w.current.text and len(prompts) == 1
-    click(w, "undo")
-    assert w.project.duration == 0
+    monkeypatch.undo()
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *args: prompts.append(args[2]) or QMessageBox.StandardButton.Yes
+    )
+    new_project(w, "cancelMode")
+    assert w.project is previous and w.history.past and len(prompts) == 2
+    new_project(w, "shortVideo")
+    assert w.project.height == 1920 and not w.project.duration and len(prompts) == 3
 
 
 def test_mode_tracks_custom_settings_and_history(window):

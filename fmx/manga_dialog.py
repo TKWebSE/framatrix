@@ -1,6 +1,6 @@
 """Manual, local manga template. Only the selected narration goes to VOICEVOX."""
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QImageReader, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import storage, voicevox
+from . import storage, voice_art, voicevox
 from .controls import button, combo, label, row, spin
 from .manga import DEFAULT_LINES, Draft, ImageChanged, build, image_digest
 from .model import check_public_url, require
@@ -141,7 +141,7 @@ class MangaDialog(QDialog):
         self.cover.toggled.connect(self.update_previews)
         self.confirmed.toggled.connect(self.update_controls)
         self.silent.toggled.connect(self.update_controls)
-        self.styles.currentIndexChanged.connect(self.update_controls)
+        self.styles.currentIndexChanged.connect(self.selection_changed)
         self.update_controls()
 
     def script_panel(self):
@@ -201,8 +201,13 @@ class MangaDialog(QDialog):
         layout.addWidget(row(label("ナレーション", "panelTitle"), None, self.silent))
         self.load = button(FETCH, "loadSpeakers", self.fetch)
         self.styles = combo([], "mangaStyle")
+        self.choices = []
+        self.attempted = set()
         self.styles.setPlaceholderText("VOICEVOX の話者 / スタイル")
         self.styles.setMinimumContentsLength(12)
+        self.styles.setIconSize(QSize(36, 36))
+        self.styles.setMinimumHeight(44)
+        self.styles.setMaxVisibleItems(8)
         self.styles.setSizeAdjustPolicy(self.styles.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.speed = spin("mangaSpeed", 0.8, 1.2, 0.05, 2)
         self.speed.setValue(1.0)
@@ -323,7 +328,7 @@ class MangaDialog(QDialog):
         self.engine = voicevox.Engine()
         self.job = self.worker(kind, action)
         self.status.setText(kind + "中…")
-        self.progress.setRange(0, 0 if kind == FETCH else 100)
+        self.progress.setRange(0, 100)
         self.progress.setValue(0)
         self.update_controls()
         self.job.percent.connect(self.progress.setValue)
@@ -343,9 +348,22 @@ class MangaDialog(QDialog):
             selected = (self.images if append else ()) + tuple(paths)
             self.run(PREVIEW, lambda stop, report: previews(selected, self.engine, report))
 
+    def selection_changed(self):
+        self.update_controls()
+        index = self.styles.currentIndex()
+        if self.job is not None or self.silent.isChecked() or not 0 <= index < len(self.choices):
+            return
+        choice = self.choices[index]
+        if choice.uuid is None or choice.key in self.attempted or (choice.icon and choice.portrait):
+            return
+        self.attempted.add(choice.key)
+        self.run("選択した話者画像を取得", lambda stop, report: voice_art.selected_art(self.engine, choice))
+
     def fetch(self):
+        self.choices = []
+        self.attempted.clear()
         self.styles.clear()
-        self.run(FETCH, lambda stop, report: self.engine.speakers())
+        self.run(FETCH, lambda stop, report: voice_art.catalog(self.engine, report, max_groups=2))
 
     def create(self):
         draft = self.draft()
@@ -375,9 +393,15 @@ class MangaDialog(QDialog):
         elif job.kind == PREVIEW:
             self.set_previews(job.result)
         elif job.kind == FETCH:
-            for who, style, key in job.result:
-                self.styles.addItem(f"{who}  /  {style}", (who, key))
+            self.choices = job.result
+            self.attempted.update(c.key for c in self.choices if c.prefetched)
+            self.styles.blockSignals(True)
+            voice_art.populate(self.styles, self.choices)
             self.styles.setCurrentIndex(0)
+            self.styles.blockSignals(False)
+            self.selection_changed()
+        elif job.kind == "選択した話者画像を取得":
+            voice_art.update_icon(self.styles, self.choices, job.result)
             self.update_controls()
         else:
             self.result_project = job.result

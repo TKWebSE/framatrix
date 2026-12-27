@@ -7,7 +7,7 @@ import re
 import struct
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from threading import Lock
 from time import monotonic
 from urllib.parse import urlencode
@@ -37,6 +37,8 @@ class VoiceChoice:
     key: int
     icon: QImage | None = None
     portrait: QImage | None = None
+    uuid: str | None = None
+    prefetched: bool = False
 
 
 def speaker_uuid(value):
@@ -213,7 +215,7 @@ def group_art(engine, budget, uuid, keys):
         return {}
 
 
-def catalog(engine, report=lambda _: None):
+def catalog(engine, report=lambda _: None, max_groups=None):
     """Validated names survive optional-image failures; parallel local GETs are bounded."""
     data = voicevox.decode(engine._request("GET", "/speakers"))
     choices = voicevox.styles(data)
@@ -240,6 +242,10 @@ def catalog(engine, report=lambda _: None):
             remaining -= len(keys)
         if not remaining:
             break
+    uuids = {key: uuid for uuid, keys in jobs for key in keys}
+    if max_groups is not None:
+        jobs = jobs[:max_groups]
+    prefetched = {key for _, keys in jobs for key in keys}
     if jobs:
         budget = ArtBudget(monotonic() + ART_SECONDS)
         # Share only the cancellation flag, never a socket. In-flight children
@@ -255,7 +261,28 @@ def catalog(engine, report=lambda _: None):
                 art.update(future.result())
                 report(done * 100 // len(jobs))
     engine.checkpoint()
-    return [VoiceChoice(who, style, key, *art.get(key, (None, None))) for who, style, key in choices]
+    return [
+        VoiceChoice(who, style, key, *art.get(key, (None, None)), uuids.get(key), key in prefetched)
+        for who, style, key in choices
+    ]
+
+
+def selected_art(engine, choice):
+    # Only this chosen style's visual resources, with a separate bounded budget.
+    if choice.uuid is None:
+        return choice
+    art = group_art(engine, ArtBudget(monotonic() + 6), choice.uuid, {choice.key})
+    icon, portrait = art.get(choice.key, (None, None))
+    return replace(choice, icon=icon or choice.icon, portrait=portrait or choice.portrait)
+
+
+def update_icon(combo, choices, result):
+    for index, choice in enumerate(choices):
+        if choice.key == result.key:
+            choices[index] = result
+            if result.icon is not None:
+                combo.setItemIcon(index, QIcon(QPixmap.fromImage(result.icon)))
+            break
 
 
 def fallback_icon():

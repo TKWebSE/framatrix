@@ -65,6 +65,7 @@ class VoiceDialog(QDialog):
         layout.addWidget(label("話者 / スタイル", "panelTitle"))
         layout.addLayout(selection)
         self.choices = []
+        self.attempted = set()
         self.fallback = voice_art.fallback_icon()
         self.preview_index = -2
         self.credit = QLineEdit()
@@ -104,7 +105,7 @@ class VoiceDialog(QDialog):
         )
         for item in self.findChildren(QPushButton):
             item.setAutoDefault(False)
-        self.styles.currentIndexChanged.connect(self.update_controls)
+        self.styles.currentIndexChanged.connect(self.selection_changed)
         self.script.textChanged.connect(self.update_controls)
         self.update_controls()
 
@@ -147,11 +148,24 @@ class VoiceDialog(QDialog):
         if self.job is not None and self.job.kind == "話者を取得":
             self.status.setText(f"話者画像を取得中… {value}%")
 
-    def fetch(self):
-        self.styles.clear()
-        self.choices = []
+    def selection_changed(self):
+        self.update_controls()
+        index = self.styles.currentIndex()
+        if self.job is not None or not 0 <= index < len(self.choices):
+            return
+        choice = self.choices[index]
+        if choice.uuid is None or choice.key in self.attempted or (choice.icon and choice.portrait):
+            return
+        self.attempted.add(choice.key)
         self.engine = voicevox.Engine()
-        self.run("話者を取得", lambda stop, report: voice_art.catalog(self.engine, report))
+        self.run("選択した話者画像を取得", lambda stop, report: voice_art.selected_art(self.engine, choice))
+
+    def fetch(self):
+        self.choices = []
+        self.attempted.clear()
+        self.styles.clear()
+        self.engine = voicevox.Engine()
+        self.run("話者を取得", lambda stop, report: voice_art.catalog(self.engine, report, max_groups=2))
 
     def create(self):
         filename, _ = QFileDialog.getSaveFileName(
@@ -191,7 +205,17 @@ class VoiceDialog(QDialog):
             )
         elif job.kind == "話者を取得":
             self.choices = job.result
+            self.attempted.update(c.key for c in self.choices if c.prefetched)
+            self.styles.blockSignals(True)
             voice_art.populate(self.styles, self.choices)
+            self.styles.blockSignals(False)
+            self.preview_index = -2
+            self.status.setText("話者を選んで、生成ボタンから新しい WAV の保存先を指定してください。")
+            self.selection_changed()
+        elif job.kind == "選択した話者画像を取得":
+            voice_art.update_icon(self.styles, self.choices, job.result)
+            self.preview_index = -2
+            self.update_controls()
             self.status.setText("話者を選んで、生成ボタンから新しい WAV の保存先を指定してください。")
         else:
             place, selection = job.result

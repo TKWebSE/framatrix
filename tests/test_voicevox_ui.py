@@ -80,22 +80,13 @@ def engine(monkeypatch):
             server.calls.append((self.command, url.path, parse_qs(url.query), body))
             mime = "application/json"
             if self.command == "GET" and url.path == "/speakers":
-                data = json.dumps(
-                    [
-                        {
-                            "name": "テスト話者",
-                            "speaker_uuid": TEST_UUID,
-                            "styles": [
-                                {"name": "標準", "id": 13, "type": "talk"},
-                                {"name": "小声", "id": 42, "type": "talk"},
-                            ],
-                        }
-                    ]
-                ).encode()
+                data = json.dumps(server.speakers).encode()
             elif self.command == "GET" and url.path == "/speaker_info":
-                if server.art is None:
+                uuid = parse_qs(url.query).get("speaker_uuid", [""])[0]
+                art = server.extra_art.get(uuid, server.art)
+                if art is None:
                     return self.send_error(404)
-                data = json.dumps(server.art).encode()
+                data = json.dumps(art).encode()
             elif self.command == "POST" and url.path == "/audio_query":
                 data = json.dumps(
                     {
@@ -149,6 +140,17 @@ def engine(monkeypatch):
         server.calls = []
         server.wav = signal_wav()
         server.art = art_fixture()
+        server.speakers = [
+            {
+                "name": "テスト話者",
+                "speaker_uuid": TEST_UUID,
+                "styles": [
+                    {"name": "標準", "id": 13, "type": "talk"},
+                    {"name": "小声", "id": 42, "type": "talk"},
+                ],
+            }
+        ]
+        server.extra_art = {}
         server.entered, server.release = Event(), Event()
         server.release.set()
         monkeypatch.setattr(voicevox, "PORT", server.server_address[1])
@@ -373,3 +375,34 @@ def test_untrusted_images_not_read_or_requested(editor, engine):
     dlg = prepare(editor, engine)
     assert all(choice.icon is None and choice.portrait is None for choice in dlg.choices)
     assert dlg.generate.isEnabled()
+
+
+def test_unloaded_choice_fetches_only_on_selection(editor, engine):
+    from uuid import UUID
+
+    for n in (1, 2):
+        uuid = str(UUID(int=n))
+        engine.speakers.append(
+            {"name": f"test {n}", "speaker_uuid": uuid, "styles": [{"name": "normal", "id": 100 + n}]}
+        )
+        engine.extra_art[uuid] = {
+            "portrait": dummy_png((10, 60, 220)),
+            "style_infos": [{"id": 100 + n, "icon": dummy_png((10, 60, 220))}],
+        }
+    click(editor, "voicevox")
+    dlg = editor.voice_dialog
+    dlg.script.setPlainText(SCRIPT)
+    click(dlg, "loadSpeakers", wait=False)
+    wait_until(lambda: dlg.job is None and dlg.styles.count() == 4)
+    assert len(engine.calls) == 3
+    assert dlg.choices[-1].icon is None
+    assert dlg.choices[-1].uuid == str(UUID(int=2))
+    dlg.styles.setCurrentIndex(3)
+    wait_until(lambda: dlg.job is None)
+    assert len(engine.calls) == 4
+    assert engine.calls[-1][2]["speaker_uuid"] == [str(UUID(int=2))]
+    assert dlg.choices[-1].icon is not None and dlg.choices[-1].portrait is not None
+    assert dlg.generate.isEnabled()
+    dlg.styles.setCurrentIndex(0)
+    dlg.styles.setCurrentIndex(3)
+    assert len(engine.calls) == 4  # in-dialog cache

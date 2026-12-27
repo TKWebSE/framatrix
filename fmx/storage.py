@@ -36,7 +36,12 @@ MEDIA = {
 }
 MAX_BYTES = 16 * 1024 * 1024
 # Version 1 is the original schema. Version 2 adds credits, the promotion and image digests.
-NEWEST = 2
+# Version 3 adds caption styles: font, outline colour, shadow, glow and band colour.
+NEWEST = 3
+CAPTION_STYLE = {
+    name: Clip.__dataclass_fields__[name].default
+    for name in ("font", "outline_color", "shadow", "shadow_color", "glow", "glow_color", "box_color")
+}
 
 
 def check_path(value):
@@ -434,12 +439,30 @@ def _extended(project):
     )
 
 
+def _styled(project):
+    """True if any caption uses a style that the version 2 schema does not have."""
+    return any(
+        getattr(c, name) != default
+        for t in project.tracks
+        for c in t.clips
+        for name, default in CAPTION_STYLE.items()
+    )
+
+
 def project_bytes(project):
     validate(project)
     record = asdict(project)
     # Only the file carries the newer number. In memory every project has version 1.
-    if _extended(project):
-        record["version"] = NEWEST
+    if _styled(project):
+        record["version"] = 3
+    elif _extended(project):
+        record["version"] = 2
+    # Default caption styles are left out, so unstyled files stay readable by older builds.
+    for track in record["tracks"]:
+        for clip in track["clips"]:
+            for name, default in CAPTION_STYLE.items():
+                if clip[name] == default:
+                    del clip[name]
     if project.promotion is None:
         del record["promotion"]
     # Keep files without attribution byte-compatible with the original schema.
@@ -472,6 +495,9 @@ def save(project, path, overwrite=False):
 def _record(cls, item, **children):
     if type(item) is dict and cls is Asset:
         item.setdefault("image_digest", "")
+    if type(item) is dict and cls is Clip:
+        for name, default in CAPTION_STYLE.items():
+            item.setdefault(name, default)
     if type(item) is dict and cls is Project:
         promo = item.get("promotion")
         item["promotion"] = _record(Promotion, promo) if promo is not None else None
@@ -501,7 +527,7 @@ def _read_version(raw):
             raw["version"] <= NEWEST,
             "新しい版の FRAMATRIX で保存されたファイルです。アプリを更新してください",
         )
-        if raw["version"] == NEWEST:
+        if raw["version"] > 1:
             raw["version"] = 1
 
 

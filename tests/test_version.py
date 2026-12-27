@@ -65,7 +65,7 @@ def test_unknown_newer_version_asks_for_an_update(tmp_path):
     path = tmp_path / "future.fmx"
     raw = written(Project(), path)
     # A later schema will have fields that this build does not know.
-    raw.update(version=3, markers=[])
+    raw.update(version=storage.NEWEST + 1, markers=[])
     path.write_text(json.dumps(raw), encoding="utf-8")
     with pytest.raises(ValueError, match="新しい版.*更新してください"):
         storage.load(path)

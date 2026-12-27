@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from . import fonts
 from .model import Key, pose, require, trim
 from .workbench_style import TOKENS
 
@@ -219,6 +220,8 @@ def combo(options, name):
             "previewSize": "プレビュー画質",
             "trackKind": "追加するトラックの種類",
             "keys": "キーフレームへ移動",
+            "font": "字幕のフォント",
+            "captionPreset": "字幕のスタイル",
         }.get(name, name)
     )
     widget.addItems(options)
@@ -288,6 +291,63 @@ class Screen(QWidget):
             )
 
         p.end()
+
+
+# Ready-made caption looks. Choosing one only fills the inputs; size and text stay as they are.
+PRESETS = {
+    "シンプル（白・黒縁）": dict(
+        font="", color="#ffffff", outline=3, outline_color="#000000", shadow=0, glow=0, box=False
+    ),
+    "バラエティ（黄色・極太）": dict(
+        font="dela-gothic-one",
+        color="#ffe14d",
+        outline=6,
+        outline_color="#1a1a1a",
+        shadow=5,
+        shadow_color="#000000",
+        glow=0,
+        box=False,
+    ),
+    "ネオン（光る文字）": dict(
+        font="zen-maru-gothic-black",
+        color="#ffffff",
+        outline=2,
+        outline_color="#00e5ff",
+        shadow=0,
+        glow=18,
+        glow_color="#00e5ff",
+        box=False,
+    ),
+    "やわらか（丸ゴシック）": dict(
+        font="zen-maru-gothic-black",
+        color="#ffffff",
+        outline=5,
+        outline_color="#ff6f9f",
+        shadow=3,
+        shadow_color="#7a2848",
+        glow=0,
+        box=False,
+    ),
+    "シネマ（明朝・影）": dict(
+        font="zen-old-mincho-bold",
+        color="#f5efe3",
+        outline=0,
+        shadow=3,
+        shadow_color="#000000",
+        glow=0,
+        box=False,
+    ),
+    "ゲーム（ドット・帯）": dict(
+        font="dotgothic16",
+        color="#ffffff",
+        outline=3,
+        outline_color="#1b2a6b",
+        shadow=0,
+        glow=0,
+        box=True,
+        box_color="#101030",
+    ),
+}
 
 
 class Inspector(QWidget):
@@ -360,10 +420,38 @@ class Inspector(QWidget):
         form.addRow(hint)
         form = page("字幕")
         put("テキスト", "text", widget=QPlainTextEdit()).setFixedHeight(86)
+        typeface = combo([], "font")
+        for face in fonts.FACES:
+            typeface.addItem(face.label, face.key)
+            # The list shows each face in its own lettering.
+            typeface.setItemData(
+                typeface.count() - 1, fonts.caption_font(face.key, 15), Qt.ItemDataRole.FontRole
+            )
+        put("フォント", "font", widget=typeface)
+        self.presets = combo(["スタイルを選ぶ…", *PRESETS], "captionPreset")
+        for box in (typeface, self.presets):
+            # Long names would otherwise widen the narrow inspector and add a side scroll bar.
+            box.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            box.setMinimumContentsLength(8)
+        self.presets.activated.connect(self.use_preset)
+        form.addRow("スタイル", self.presets)
         put("サイズ  px", "size", 6, 600)
         put("文字色", "color", widget=QLineEdit())
         put("縁取り  px", "outline", 0, 40)
-        put("背景", "box", widget=QCheckBox("黒帯を表示"))
+        put("縁取りの色", "outline_color", widget=QLineEdit())
+        put("影  px", "shadow", 0, 40)
+        put("影の色", "shadow_color", widget=QLineEdit())
+        put("光彩  px", "glow", 0, 60)
+        put("光彩の色", "glow_color", widget=QLineEdit())
+        put("背景", "box", widget=QCheckBox("帯を表示"))
+        put("帯の色", "box_color", widget=QLineEdit())
+        hint = label(
+            "色は #RRGGBB。0 px の効果は描きません。スタイルは入力欄に値を入れるだけなので、"
+            "「変更を適用」で反映します。同梱フォントは SIL OFL 1.1 で商用の動画にも使えます。",
+            "hint",
+        )
+        hint.setWordWrap(True)
+        form.addRow(hint)
         form = page("色・音")
         put("明るさ", "brightness", -1, 1, 0.05, 2)
         put("コントラスト", "contrast", 0, 4, 0.05, 2)
@@ -373,6 +461,20 @@ class Inspector(QWidget):
         put("音声", "muted", widget=QCheckBox("ミュート"))
         self.commit = button("変更を適用", "applyClip", lambda: self.apply.emit("apply"))
         layout.addWidget(self.commit)
+
+    def use_preset(self, index):
+        if index > 0:
+            for name, value in PRESETS[self.presets.itemText(index)].items():
+                w = self.controls[name]
+                if isinstance(w, QCheckBox):
+                    w.setChecked(value)
+                elif isinstance(w, QLineEdit):
+                    w.setText(value)
+                elif isinstance(w, QComboBox):
+                    w.setCurrentIndex(w.findData(value))
+                else:
+                    w.setValue(value)
+        self.presets.setCurrentIndex(0)
 
     def reset_color(self):
         for name, val in (("brightness", 0), ("contrast", 1), ("saturation", 1)):
@@ -409,6 +511,8 @@ class Inspector(QWidget):
                 w.setPlainText(value)
             elif isinstance(w, QLineEdit):
                 w.setText(value)
+            elif isinstance(w, QComboBox):
+                w.setCurrentIndex(w.findData(value))
             else:
                 w.setValue(value)
         self.update_pose(c, frame)
@@ -422,6 +526,9 @@ class Inspector(QWidget):
                 data = w.toPlainText()
             elif isinstance(w, QLineEdit):
                 data = w.text()
+            elif isinstance(w, QComboBox):
+                data = w.currentData()
+                require(data is not None, "フォントを選んでください")
             else:
                 data = w.value()
                 if abs(data - getattr(c, name)) < 0.00000051:

@@ -197,6 +197,10 @@ class MainWindow(QMainWindow):
         self.inspector.seek.connect(self.seek)
         self.top.addWidget(panel(self.inspector))
         self.top.setSizes([270, 760, 300])
+        # When the window narrows, the preview gives up width first and the side
+        # panels keep theirs until the preview reaches its minimum.
+        for index, stretch in enumerate((0, 1, 0)):
+            self.top.setStretchFactor(index, stretch)
         self.main.addWidget(self.top)
         self.main.addWidget(self.editor())
         self.main.setSizes([460, 330])
@@ -279,7 +283,7 @@ class MainWindow(QMainWindow):
         self.sizes.activated.connect(lambda _: self.settings())
         self.fps.activated.connect(lambda _: self.settings())
         self.background.editingFinished.connect(self.settings)
-        return panel(
+        content = panel(
             row(
                 label("素材", "panelTitle"),
                 None,
@@ -305,6 +309,9 @@ class MainWindow(QMainWindow):
             row(self.sizes, self.fps, label("fps", "hint"), wrap=True),
             row(label("背景色", "hint"), None, self.background),
         )
+        # The list takes all spare height; the buttons keep their natural size.
+        content.layout().setStretchFactor(self.assets, 1)
+        return content
 
     def monitor(self):
         self.screen = Screen()

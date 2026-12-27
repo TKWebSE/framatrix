@@ -98,3 +98,113 @@ def test_close_when_worker_finishes_in_confirmation_dialog(editor, tmp_path, mon
         patch.setattr(QMessageBox, "question", confirm)
         editor.close()
     assert not editor.isVisible()
+
+
+@pytest.mark.parametrize("when", ["reading", "saving"])
+def test_ctrl_s_cannot_overwrite_a_revision_the_editor_never_saw(editor, tmp_path, monkeypatch, when):
+    from fmx import storage
+
+    path = tmp_path / "project.fmx"
+    other = tmp_path / "other.fmx"
+    storage.save(Project(width=320, height=180), path)
+    replacement = Project(width=640, height=360)
+    storage.save(replacement, other)
+    choose(monkeypatch, "getOpenFileName", path)
+    choose(monkeypatch, "getSaveFileName", path)
+    warnings = []
+    monkeypatch.setattr(editor, "warn", lambda error: warnings.append(str(error)))
+
+    if when == "reading":
+        # A second editor saves between reading the bytes and displaying the project.
+        original = storage.json.loads
+
+        def concurrent_read(*args, **kwargs):
+            other.replace(path)
+            return original(*args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(storage.json, "loads", concurrent_read)
+            click(editor, "openProject")
+    else:
+        click(editor, "openProject")
+        original = storage.save
+
+        def concurrent_save(*args, **kwargs):
+            result = original(*args, **kwargs)
+            other.replace(path)
+            return result
+
+        with monkeypatch.context() as patch:
+            patch.setattr(storage, "save", concurrent_save)
+            click(editor, "save")
+
+    assert not other.exists()
+    if editor.path:
+        click(editor, "addText")
+        click(editor, "save")
+    assert storage.load(path) == replacement
+    assert warnings and "変更" in warnings[-1]
+
+
+def test_save_detects_in_place_edit_with_preserved_timestamp(editor, tmp_path, monkeypatch):
+    import os
+
+    from fmx import storage
+
+    path = tmp_path / "project.fmx"
+    storage.save(Project(width=320, height=180), path)
+    choose(monkeypatch, "getOpenFileName", path)
+    click(editor, "openProject")
+    click(editor, "addText")
+    before = path.stat()
+    changed = storage.project_bytes(Project(width=640, height=360))
+    assert len(changed) == before.st_size
+    path.write_bytes(changed)
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    click(editor, "save")
+    assert path.read_bytes() == changed
+    assert editor.project != editor.saved
+
+
+def test_concurrent_save_during_replace(tmp_path, monkeypatch):
+    import os
+
+    from fmx import storage
+
+    path = tmp_path / "project.fmx"
+    revision = storage.save(Project(), path)
+    first = Project(width=320, height=180)
+    replace = os.replace
+
+    def simultaneous(source, target):
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "replace", replace)
+            with pytest.raises(ValueError, match="保存中"):
+                storage.save(Project(width=640, height=360), path, overwrite=revision)
+        replace(source, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", simultaneous)
+        next_revision = storage.save(first, path, overwrite=revision)
+    assert storage.load(path) == first
+    storage.save(Project(), path, overwrite=next_revision)
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_save_as_detects_in_place_edit_while_asking(editor, tmp_path, monkeypatch):
+    import os
+
+    path = tmp_path / "project.fmx"
+    path.write_bytes(b"original")
+    choose(monkeypatch, "getSaveFileName", path)
+
+    def confirm(*_):
+        before = path.stat()
+        path.write_bytes(b"modified")
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        return QMessageBox.StandardButton.Yes
+
+    monkeypatch.setattr(QMessageBox, "question", confirm)
+    click(editor, "saveAs")
+    assert path.read_bytes() == b"modified"
+    assert editor.path is None

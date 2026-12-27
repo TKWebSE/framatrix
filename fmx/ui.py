@@ -196,7 +196,7 @@ class MainWindow(QMainWindow):
         self.inspector.apply.connect(self.apply_clip)
         self.inspector.seek.connect(self.seek)
         self.top.addWidget(panel(self.inspector))
-        self.top.setSizes([255, 760, 300])
+        self.top.setSizes([270, 760, 300])
         self.main.addWidget(self.top)
         self.main.addWidget(self.editor())
         self.main.setSizes([460, 330])
@@ -267,6 +267,9 @@ class MainWindow(QMainWindow):
         self.assets.setToolTip("エクスプローラーから動画・画像・音声をここにドロップできます。")
         self.assets.itemDoubleClicked.connect(lambda _: self.add())
         self.assets.setMinimumSize(185, 75)
+        # Fill the spare height but do not ask for more, so the media panel scrolls
+        # only when its buttons really do not fit.
+        self.assets.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
         self.sizes = combo([f"{w} × {h}" for w, h in SIZES], "resolution")
         self.fps = combo(["24", "25", "30", "50", "60"], "fps")
         self.background = QLineEdit()

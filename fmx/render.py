@@ -13,9 +13,9 @@ from pathlib import Path
 from threading import Event, Lock, Thread
 
 from PySide6.QtCore import QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QFontMetricsF, QImage, QPainter, QPainterPath, QPen
 
-from . import media, storage
+from . import fonts, media, storage
 from .model import number, pose, require, validate
 
 
@@ -148,11 +148,13 @@ class Source(Process):
         return self.previous
 
 
+# Layers of a glow. Each is drawn faintly, so the overlap is bright near the text and fades out.
+GLOW_STEPS = 8
+GLOW_ALPHA = 40
+
+
 def _caption(q, c):
-    font = QFont()
-    font.setFamilies(["Yu Gothic UI", "Meiryo", "Noto Sans CJK JP", "Noto Sans JP"])
-    font.setPixelSize(c.size)
-    font.setBold(True)
+    font = fonts.caption_font(c.font, c.size)
     metrics = QFontMetricsF(font)
     text = QPainterPath()
     lines = c.text.split("\n")
@@ -160,13 +162,33 @@ def _caption(q, c):
     for line in lines:
         text.addText(-metrics.horizontalAdvance(line) / 2, y, font, line)
         y += metrics.height()
+
+    def pen(color, width):
+        result = QPen(color, width)
+        result.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        result.setCapStyle(Qt.PenCapStyle.RoundCap)
+        return result
+
     if c.box:
         pad = c.size / 5
-        q.fillRect(text.boundingRect().adjusted(-pad, -pad, pad, pad), QColor(0, 0, 0, 175))
+        band = QColor(c.box_color)
+        band.setAlpha(175)
+        q.fillRect(text.boundingRect().adjusted(-pad, -pad, pad, pad), band)
+    if c.glow:
+        light = QColor(c.glow_color)
+        light.setAlpha(GLOW_ALPHA)
+        for step in range(GLOW_STEPS, 0, -1):
+            q.strokePath(text, pen(light, 2 * (c.outline + c.glow * step / GLOW_STEPS)))
+    if c.shadow:
+        dark = QColor(c.shadow_color)
+        q.save()
+        q.translate(c.shadow, c.shadow)
+        if c.outline:
+            q.strokePath(text, pen(dark, 2 * c.outline))
+        q.fillPath(text, dark)
+        q.restore()
     if c.outline:
-        pen = QPen(Qt.GlobalColor.black, 2 * c.outline)
-        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-        q.strokePath(text, pen)
+        q.strokePath(text, pen(QColor(c.outline_color), 2 * c.outline))
     q.fillPath(text, QColor(c.color))
 
 

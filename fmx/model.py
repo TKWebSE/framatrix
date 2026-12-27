@@ -6,6 +6,8 @@ from bisect import bisect_right
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 
+from .fonts import KEYS as FONT_KEYS
+
 
 @dataclass(frozen=True)
 class Credit:
@@ -65,6 +67,14 @@ class Clip:
     color: str = "#ffffff"
     outline: int = 3
     box: bool = True
+    # Caption style, version 3 of the file format. Defaults draw exactly like version 1.
+    font: str = ""
+    outline_color: str = "#000000"
+    shadow: int = 0
+    shadow_color: str = "#000000"
+    glow: int = 0
+    glow_color: str = "#ffffff"
+    box_color: str = "#000000"
     keys: list[Key] = field(default_factory=list)
     # Preserve gain at cuts through partial fades.
     in_gain: float = 0.0
@@ -289,7 +299,11 @@ def validate(p):
                 number(v, 0, 1, name="フェードの途中値")
             number(c.size, 6, 600, True, "文字サイズ")
             number(c.outline, 0, 40, True, "縁取り")
-            check_color(c.color)
+            number(c.shadow, 0, 40, True, "影の距離")
+            number(c.glow, 0, 60, True, "光彩の広さ")
+            require(type(c.font) is str and c.font in FONT_KEYS, "フォントが見つかりません")
+            for v in (c.color, c.outline_color, c.shadow_color, c.glow_color, c.box_color):
+                check_color(v)
             require(type(c.keys) is list and len(c.keys) <= 4096)
             prev = -1
             for k in c.keys:
@@ -397,6 +411,8 @@ def resize(p, width, height):
                 k.y *= height / p.height
             c.size = min(600, max(6, round(c.size * factor)))
             c.outline = min(40, round(c.outline * factor))
+            c.shadow = min(40, round(c.shadow * factor))
+            c.glow = min(60, round(c.glow * factor))
     p.width, p.height = width, height
 
 

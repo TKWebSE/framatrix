@@ -5,6 +5,7 @@ from PySide6.QtCore import QLibraryInfo, QLocale, QTranslator
 from PySide6.QtGui import QFont, QIcon
 from PySide6.QtWidgets import QApplication
 
+from . import fonts
 from .ui import MainWindow
 
 
@@ -28,6 +29,8 @@ def main():
     font = QFont()
     font.setFamilies(["Yu Gothic UI", "Meiryo", "Noto Sans CJK JP"])
     app.setFont(font)
+    # Register the bundled caption fonts on the GUI thread before any preview or export.
+    fonts.load()
     window = MainWindow()
     window.showMaximized()
     return app.exec()

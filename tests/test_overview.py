@@ -105,7 +105,7 @@ def test_timeline_draws_pictures_and_waves(window, tmp_path, footage):  # noqa: 
     settle(w)
     line = w.timeline
     ready(line.overview, "thumbs", video)
-    ready(line.overview, "peaks", sound)
+    peaks = ready(line.overview, "peaks", sound)
 
     def drawn(lane):
         image = QImage(line.viewport().size(), QImage.Format.Format_RGB32)
@@ -128,7 +128,8 @@ def test_timeline_draws_pictures_and_waves(window, tmp_path, footage):  # noqa: 
     pictures = drawn(2)
     assert colour(pictures, line.horizontal(200), line.vertical(2) + line.row // 2)[2] > 150
     waves = drawn(3)
-    assert lit(waves, 3, 4, 28) == 0
+    # Well before the sound starts at frame 30, so resampling cannot ring into it.
+    assert lit(waves, 3, 4, 20) == 0, list(peaks.data[:100])
     assert lit(waves, 3, 34, 58) > 0
     # The whole timeline paints with them, and the check box turns them off.
     line.viewport().grab()

@@ -206,6 +206,7 @@ def _clean(folder, owner, files):
     if not _owned(folder, owner):
         return
     import sys
+
     print("DIAG clean", folder, "listing", list(folder.iterdir()), "files", list(files), file=sys.stderr)
     for item, before in files.items():
         if item.parent != folder:

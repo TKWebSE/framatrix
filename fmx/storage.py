@@ -205,6 +205,8 @@ def _clean(folder, owner, files):
     # Never enumerate again on retry. A changed file or directory is no longer ours.
     if not _owned(folder, owner):
         return
+    import sys
+    print("DIAG clean", folder, "listing", list(folder.iterdir()), "files", list(files), file=sys.stderr)
     for item, before in files.items():
         if item.parent != folder:
             continue
@@ -212,6 +214,7 @@ def _clean(folder, owner, files):
             now = item.lstat()
         except FileNotFoundError:
             continue
+        print("DIAG", item.name, "before", before, "now", now, file=sys.stderr)
         if (
             os.path.samestat(before, now)
             and before.st_size == now.st_size

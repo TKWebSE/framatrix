@@ -390,8 +390,10 @@ class MainWindow(QMainWindow):
         name = self.path.name if self.path else "新規プロジェクト"
         self.setWindowTitle(("● " if self.project != self.saved else "") + name + "   —   FRAMATRIX")
 
-    def replace(self, p, path=None):
-        revision = path.stat() if path else None
+    def replace(self, p, path=None, revision=None):
+        if path is not None and revision is None:
+            saved, revision = storage.load_with_revision(path)
+            require(saved == p, "生成後にプロジェクトが変更されました。開き直してください。")
         self.preview_cache.clear()
         self.history = History(p)
         self.path, self.saved = path, p
@@ -409,7 +411,8 @@ class MainWindow(QMainWindow):
         if folder:
             try:
                 path = demo.create(folder)
-                self.replace(storage.load(path), path)
+                project, revision = storage.load_with_revision(path)
+                self.replace(project, path, revision)
                 self.seek(106)
                 self.select(0, 0)
                 self.message(f"サンプルを作成しました   {path}")
@@ -430,7 +433,8 @@ class MainWindow(QMainWindow):
         path, _ = QFileDialog.getOpenFileName(self, "プロジェクトを開く", "", PROJECT)
         if path:
             try:
-                self.replace(storage.load(path), Path(path))
+                project, revision = storage.load_with_revision(path)
+                self.replace(project, Path(path), revision)
             except (ValueError, OSError) as e:
                 self.warn(e)
 
@@ -442,7 +446,9 @@ class MainWindow(QMainWindow):
             return None
         path = storage.local(name if Path(name).suffix else name + ext)
         require(path.suffix.lower() == ext, ext + " を指定してください")
-        exists = path.stat() if path.exists() else False
+        exists = False
+        if path.exists():
+            exists = storage.project_revision(path) if ext == ".fmx" else path.stat()
         if exists and not self.ask(f"既存ファイルを置き換えますか？\n{path}"):
             return None
         return path, exists
@@ -456,9 +462,9 @@ class MainWindow(QMainWindow):
             )
             if result:
                 path, overwrite = result
-                storage.save(self.project, path, overwrite=overwrite)
+                revision = storage.save(self.project, path, overwrite=overwrite)
                 self.path, self.saved = path, self.project
-                self.file_revision = path.stat()
+                self.file_revision = revision
                 self.update_title()
                 self.message(f"保存しました   {path}")
         except (ValueError, OSError) as e:

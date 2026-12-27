@@ -7,7 +7,7 @@ import os
 import shutil
 import time
 from contextlib import contextmanager
-from dataclasses import asdict, fields
+from dataclasses import asdict, dataclass, fields
 from pathlib import Path, PureWindowsPath
 from tempfile import mkdtemp
 
@@ -190,11 +190,63 @@ def _remove(folder):
         _leftovers.add(folder)  # Retried before the next write and when the app closes.
 
 
+@dataclass(frozen=True)
+class ProjectRevision:
+    stat: os.stat_result
+    digest: bytes
+
+
+def _project_snapshot(path):
+    path = local(path)
+    require(path.suffix.lower() == ".fmx" and path.is_file(), "プロジェクトが見つかりません")
+    with path.open("rb") as source:
+        info = os.fstat(source.fileno())
+        data = source.read(MAX_BYTES + 1)
+        unchanged(info, os.fstat(source.fileno()))
+    require(len(data) <= MAX_BYTES, "プロジェクトが大きすぎます")
+    unchanged(info, local(path).stat())
+    return data, ProjectRevision(info, hashlib.sha256(data).digest())
+
+
+def project_revision(path):
+    return _project_snapshot(path)[1]
+
+
+@contextmanager
+def _project_lock(path, before):
+    """Serialize the final check and replace between editors, without waiting in Qt."""
+    busy = "別のウィンドウで保存中です。別名で保存してください"
+    if os.name == "nt":
+        # An open destination would prevent Windows from replacing it. The OS
+        # deletes this exclusive marker on close, even if the process exits.
+        marker = path.with_name(f".fmx-{before.st_dev:x}-{before.st_ino:x}.lock")
+        try:
+            fd = os.open(marker, os.O_CREAT | os.O_EXCL | os.O_TEMPORARY | os.O_RDWR, 0o600)
+        except (FileExistsError, PermissionError) as error:
+            raise ValueError(busy) from error
+        try:
+            yield
+        finally:
+            os.close(fd)
+    else:
+        import fcntl
+
+        with path.open("rb") as current:
+            try:
+                fcntl.flock(current, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as error:
+                raise ValueError(busy) from error
+            yield
+
+
 @contextmanager
 def output(project, path, extension, overwrite):
     sweep()
     path = _destination(project, path, extension)
     before = None
+    revision = overwrite if isinstance(overwrite, ProjectRevision) else None
+    if revision:
+        overwrite = revision.stat
     if path.exists():
         if not overwrite:
             raise FileExistsError(f"保存先に同名ファイルがあります: {path.name}")
@@ -202,11 +254,23 @@ def output(project, path, extension, overwrite):
         before = path.stat()
         if overwrite is not True:
             unchanged(overwrite, before)
+    elif revision:
+        raise ValueError("保存先が移動または削除されました。別名で保存してください")
     with _scratch(path.parent) as folder:
         partial = folder / ("result" + extension)
         yield partial
         _destination(project, path, extension)
-        if before is not None:
+        if before is not None and extension == ".fmx":
+            with _project_lock(path, before):
+                unchanged(before, local(path).stat())
+                if revision:
+                    require(
+                        project_revision(path).digest == revision.digest,
+                        "保存先の内容が変更されました。別名で保存してください",
+                    )
+                unchanged(before, local(path).stat())
+                os.replace(partial, path)
+        elif before is not None:
             unchanged(before, path.stat())
             os.replace(partial, path)
         elif os.name == "nt":
@@ -287,6 +351,11 @@ def save(project, path, overwrite=False):
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
+    # A rename can change the file ID on FAT. Adopt the published revision
+    # only if it still contains the bytes this editor wrote.
+    published, revision = _project_snapshot(path)
+    require(published == data, "保存直後に内容が変更されました。別名で保存してください")
+    return revision
 
 
 def _record(cls, item, **children):
@@ -326,11 +395,12 @@ def _read_version(raw):
 
 
 def load(path):
-    path = local(path)
-    require(path.suffix.lower() == ".fmx" and path.is_file(), "プロジェクトが見つかりません")
-    with path.open("rb") as source:
-        data = source.read(MAX_BYTES + 1)
-    require(len(data) <= MAX_BYTES, "プロジェクトが大きすぎます")
+    return load_with_revision(path)[0]
+
+
+def load_with_revision(path):
+    """Keep the revision tied to the data actually read, even across a concurrent save."""
+    data, revision = _project_snapshot(path)
     try:
         raw = json.loads(data.decode("utf-8"), object_pairs_hook=_unique)
         _read_version(raw)
@@ -343,6 +413,7 @@ def load(path):
             ),
         )
         validate(p)  # Missing or detached sources open as "missing" and can be relinked.
-        return p
+        unchanged(revision.stat, local(path).stat())
+        return p, revision
     except (TypeError, RecursionError, UnicodeError, json.JSONDecodeError) as e:
         raise ValueError("プロジェクトのデータが不正です") from e

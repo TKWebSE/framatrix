@@ -303,3 +303,30 @@ def test_interrupted_engine_does_not_publish(window, manga, engine, output, stil
     if case != "cancel":
         assert d.generate.isEnabled()
         assert ("60秒" if case == "too_long" else "不正") in d.status.text()
+
+
+def test_another_editor_saves_during_discard_question(window, dialogs, output, still, monkeypatch):
+    click(window, "addText")
+    before = deepcopy(window.project)
+    click(window, "autoGenerate")
+    d = window.manga_dialog
+    add_image(d, monkeypatch, still)
+    d.confirmed.setChecked(True)
+    d.silent.setChecked(True)
+
+    def confirm(*_):
+        (path,) = output.rglob("*.fmx")
+        edited = storage.load(path)
+        clips(edited, "subtitle")[0].text = "別の編集"
+        storage.save(edited, path, overwrite=True)
+        return QMessageBox.StandardButton.Yes
+
+    with monkeypatch.context() as patch:
+        patch.setattr(QMessageBox, "question", confirm)
+        click(d, "generateManga", wait=False)
+        wait_until(lambda: window.manga_dialog is None or d.job is None)
+    assert window.manga_dialog is None
+    assert window.project == before and window.path is None and window.project != window.saved
+    assert dialogs and "変更" in dialogs[-1]
+    (generated,) = output.rglob("*.fmx")
+    assert clips(storage.load(generated), "subtitle")[0].text == "別の編集"

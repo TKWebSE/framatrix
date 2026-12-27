@@ -365,6 +365,11 @@ class MainWindow(QMainWindow):
         self.snap = QCheckBox("スナップ")
         self.snap.setChecked(True)
         self.snap.toggled.connect(lambda on: setattr(self.timeline, "snapping", on))
+        self.waves = QCheckBox("波形・縮小画像")
+        self.waves.setObjectName("overview")
+        self.waves.setToolTip("クリップに音の波形と映像の縮小画像を表示")
+        self.waves.setChecked(True)
+        self.waves.toggled.connect(self.show_overview)
         zoom = QSlider(Qt.Orientation.Horizontal)
         zoom.setObjectName("zoom")
         zoom.setRange(-6, 6)
@@ -384,6 +389,7 @@ class MainWindow(QMainWindow):
                 button("削除", "deleteClip", self.delete_clip),
                 self.position,
                 self.snap,
+                self.waves,
                 None,
                 self.kind,
                 button("＋ 追加", "addTrack", self.add_track, "トラックを追加"),
@@ -396,6 +402,10 @@ class MainWindow(QMainWindow):
             ),
             self.timeline,
         )
+
+    def show_overview(self, on):
+        self.timeline.show_overview = on
+        self.timeline.viewport().update()
 
     def zoom(self, power):
         self.timeline.zoom = 3 * 2 ** (power * 0.75)
@@ -775,6 +785,8 @@ class MainWindow(QMainWindow):
         # Drives can be plugged in or files moved while the window is in the background.
         if event.type() == QEvent.Type.ActivationChange and self.isActiveWindow() and self.project.assets:
             self.list_assets(recheck=True)
+            self.timeline.overview.forget()
+            self.timeline.viewport().update()
 
     def select(self, lane, index, switch=True):
         self.lane, self.index = lane, index
@@ -1176,6 +1188,7 @@ class MainWindow(QMainWindow):
             return
         self.closing = True
         self.invalidate()
+        self.timeline.overview.close()
         self.cache.cleanup()
         storage.sweep(self.project, self.path)
         event.accept()

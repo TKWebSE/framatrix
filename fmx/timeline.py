@@ -4,15 +4,17 @@ import math
 from itertools import chain
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QPoint, QRect, Qt, Signal
+from PySide6.QtCore import QEvent, QLine, QPoint, QRect, Qt, Signal
 from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPen, QPolygon
 from PySide6.QtWidgets import QAbstractScrollArea
 
 from .model import snap
+from .overview import Overview
 from .workbench_style import GLASS_LIFT, GLASS_SHADE, TRACK_STYLE
 from .workbench_style import TOKENS as T
 
 GLINT = QColor(255, 255, 255, 48)  # The top-edge highlight of a glass clip.
+NAME_BACKING = QColor(12, 14, 20, 170)
 
 
 def timecode(frame, fps):
@@ -40,6 +42,10 @@ class Timeline(QAbstractScrollArea):
         self.hover = None
         self._hit_key = None
         self._hit_entries = ()
+        # Waveforms and small pictures of the sources, made in the background.
+        self.overview = Overview()
+        self.overview.ready.connect(self.viewport().update)
+        self.show_overview = True
         self.setMinimumHeight(150)  # Ruler and three track rows.
         self.setMouseTracking(True)
         self.setToolTip(
@@ -49,6 +55,7 @@ class Timeline(QAbstractScrollArea):
     def sync(self, project, lane, clip):
         if project is not self.project:
             self.drag = None
+            self.overview.forget()
         self.project, self.lane, self.clip = project, lane, clip
         self.bounds()
         self.viewport().update()
@@ -201,6 +208,23 @@ class Timeline(QAbstractScrollArea):
                 p.drawRoundedRect(r, 4, 4)
                 if r.width() > 12:
                     p.fillRect(r.left() + 4, r.top() + 2, r.width() - 8, 1, GLINT)
+                name = (
+                    c.text.replace("\n", " ")
+                    if c.asset is None
+                    else Path(self.project.assets[c.asset].path).name
+                )
+                if (
+                    self.show_overview
+                    and c.asset is not None
+                    and self.draw_overview(p, r, c, mark, track.muted)
+                ):
+                    # A dark backing keeps the name readable over pictures and waves.
+                    p.save()
+                    p.setPen(Qt.PenStyle.NoPen)
+                    p.setBrush(NAME_BACKING)
+                    width = min(r.width() - 12, p.fontMetrics().horizontalAdvance(name) + 10)
+                    p.drawRoundedRect(QRect(r.left() + 7, r.center().y() - 9, width, 18), 3, 3)
+                    p.restore()
                 # Rounded shape and a type-colour marker; the selected outline
                 # and two visible trim grips are not distinguished by hue alone.
                 if r.width() > 7:
@@ -208,11 +232,6 @@ class Timeline(QAbstractScrollArea):
                 if (chosen or hot) and r.width() > 27:
                     for x in (r.left() + 8, r.right() - 6):
                         p.fillRect(x, r.center().y() - 5, 1, 10, QColor(T["text"]))
-                name = (
-                    c.text.replace("\n", " ")
-                    if c.asset is None
-                    else Path(self.project.assets[c.asset].path).name
-                )
                 self.label(
                     p, r.adjusted(14 if chosen else 10, 0, -9 if chosen else -5, -2), name, T["text"]
                 )
@@ -303,6 +322,58 @@ class Timeline(QAbstractScrollArea):
                 self.row - 6,
             )
         p.end()
+
+    def draw_overview(self, p, r, c, mark, muted):
+        """Small pictures of a video or image and the waveform of its sound, inside the clip."""
+        a = self.project.assets[c.asset]
+        area = r.adjusted(8, 3, -3, -3)
+        left, right = max(area.left(), self.left), min(area.right(), self.viewport().width())
+        if right <= left or area.height() < 8:
+            return False
+        scale = c.speed / self.project.fps / self.zoom
+
+        def seconds(x):
+            return c.offset + (x - r.left()) * scale
+
+        p.save()
+        p.setClipRect(
+            QRect(left, area.top(), right - left + 1, area.height()), Qt.ClipOperation.IntersectClip
+        )
+        top, height = area.top(), area.height()
+        drawn = False
+        if a.kind != "audio" and (strip := self.overview.get("thumbs", a)) and strip.images:
+            first = strip.images[0]
+            width = max(8, round(height * first.width() / first.height()))
+            p.setOpacity(0.32 if muted else 0.62)
+            start = area.left() + max(0, (left - area.left()) // width) * width
+            for x in range(start, right + 1, width):
+                image = strip.at(seconds(x + width / 2))
+                p.drawImage(QRect(x, top, width, height), image)
+            p.setOpacity(1.0)
+            drawn = True
+        if a.audio and (sound := self.overview.get("peaks", a)):
+            wave = QColor(mark).lighter(150)
+            wave.setAlpha(110 if muted or c.muted else 220)
+            p.setPen(QPen(wave, 1))
+            lines = []
+            if a.kind == "audio":
+                middle, reach = top + height / 2, height / 2
+                for x in range(left, right + 1):
+                    half = round(sound.level(seconds(x), seconds(x + 1)) * reach)
+                    if half:
+                        lines.append(QLine(x, round(middle - half), x, round(middle + half)))
+            else:
+                # Under the pictures, a low strip from the bottom edge.
+                bottom, reach = top + height - 1, max(4, height // 3)
+                for x in range(left, right + 1):
+                    rise = round(sound.level(seconds(x), seconds(x + 1)) * reach)
+                    if rise:
+                        lines.append(QLine(x, bottom, x, bottom - rise))
+            if lines:
+                p.drawLines(lines)
+            drawn = True
+        p.restore()
+        return drawn
 
     def lane_at(self, y):
         return (y - self.vertical(0)) // self.row

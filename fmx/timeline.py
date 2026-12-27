@@ -5,12 +5,14 @@ from itertools import chain
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QPoint, QRect, Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPen, QPolygon
+from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPen, QPolygon
 from PySide6.QtWidgets import QAbstractScrollArea
 
 from .model import snap
+from .workbench_style import GLASS_LIFT, GLASS_SHADE, TRACK_STYLE
 from .workbench_style import TOKENS as T
-from .workbench_style import TRACK_STYLE
+
+GLINT = QColor(255, 255, 255, 48)  # The top-edge highlight of a glass clip.
 
 
 def timecode(frame, fps):
@@ -188,10 +190,17 @@ class Timeline(QAbstractScrollArea):
                     fill = fill.darker(119)
                 elif hot:
                     fill = fill.lighter(112)
-                p.setBrush(fill)
+                # Dark glass: a lit top and a shaded bottom give the clip thickness.
+                sheen = QLinearGradient(0, r.top(), 0, r.bottom())
+                sheen.setColorAt(0, fill.lighter(GLASS_LIFT))
+                sheen.setColorAt(0.5, fill)
+                sheen.setColorAt(1, fill.darker(GLASS_SHADE))
+                p.setBrush(sheen)
                 edge = T["text"] if chosen else mark if hot else border
                 p.setPen(QPen(QColor(edge), 2 if chosen or hot else 1))
                 p.drawRoundedRect(r, 4, 4)
+                if r.width() > 12:
+                    p.fillRect(r.left() + 4, r.top() + 2, r.width() - 8, 1, GLINT)
                 # Rounded shape and a type-colour marker; the selected outline
                 # and two visible trim grips are not distinguished by hue alone.
                 if r.width() > 7:

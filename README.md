@@ -8,7 +8,7 @@ Windows PCで動画を編集し、素材・音声・字幕を組み合わせて�
 
 [自動生成モードで漫画紹介の下書きを作る](docs/MANGA.md)
 
-[VOICEVOX ナレーションの使い方と利用条件](docs/VOICEVOX.md) ・ [素材のクレジット管理と概要欄へのコピー](docs/CREDITS.md)
+[VOICEVOX ナレーションの使い方と利用条件](docs/VOICEVOX.md) ・ [AI 映像素材の作り方と制限](docs/COMFYUI.md) ・ [素材のクレジット管理と概要欄へのコピー](docs/CREDITS.md)
 
 [設計と保存形式](docs/DESIGN.md) ・ [テスト仕様](docs/TESTS.md) ・ [レビュー手順](docs/REVIEW.md) ・ [安全性の検査](docs/SECURITY.md) ・ [検証結果と未確認事項](docs/VERIFICATION.md)
 

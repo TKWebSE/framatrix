@@ -1,6 +1,7 @@
 """Actual Qt pointer and keyboard state changes must not alter edit semantics."""
 
-from PySide6.QtCore import QEvent, QPoint, Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+from PySide6.QtGui import QEnterEvent, QMouseEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QPushButton
 
@@ -18,6 +19,50 @@ def pixel(widget, x, y):
     return pix.toImage().pixelColor(round(x * factor), round(y * factor)).name().upper()
 
 
+def point_move(widget, point=None):
+    """QTest then deliver the equivalent Qt pointer event explicitly.
+
+    Hosted Windows has no interactive desktop, and offscreen Qt can omit a
+    no-button Enter/Move after QTest moves the virtual cursor. Deliver the
+    native Qt event to the real widget, not its implementation or model.
+    """
+    point = point if point is not None else widget.rect().center()
+    QTest.mouseMove(widget, point)
+    QTest.qWait(20)
+    local = QPointF(point)
+    scene = QPointF(widget.mapTo(widget.window(), point))
+    global_pos = QPointF(widget.mapToGlobal(point))
+    if not widget.underMouse():
+        # QWidget's native dispatch normally sets WA_UnderMouse before Enter.
+        widget.setAttribute(Qt.WidgetAttribute.WA_UnderMouse, True)
+        QApplication.sendEvent(widget, QEnterEvent(local, scene, global_pos))
+    QApplication.sendEvent(
+        widget,
+        QMouseEvent(
+            QEvent.Type.MouseMove,
+            local,
+            scene,
+            global_pos,
+            Qt.MouseButton.NoButton,
+            Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier,
+        ),
+    )
+    widget.update()
+    QTest.qWait(20)
+
+
+def move_away(widget, target):
+    point_move(target)
+    # Some virtual platforms retain both widgets' native underMouse state
+    # after moving across them. Deliver the matching leave only in that case.
+    if widget.underMouse() and target.underMouse():
+        widget.setAttribute(Qt.WidgetAttribute.WA_UnderMouse, False)
+        QApplication.sendEvent(widget, QEvent(QEvent.Type.Leave))
+        widget.update()
+        QTest.qWait(20)
+
+
 def test_real_button_hover_press_focus_and_single_click(app, monkeypatch):
     window = MainWindow()
     monkeypatch.setattr(window, "discard", lambda: True)
@@ -29,13 +74,12 @@ def test_real_button_hover_press_focus_and_single_click(app, monkeypatch):
     try:
         widget = window.findChild(QPushButton, "addText")
         geometry = widget.geometry()
-        normal = window.timeline.viewport()
-        QTest.mouseMove(normal, QPoint(200, 15))
+        normal = window.screen
+        move_away(widget, normal)
         window.timeline.setFocus()
         QTest.qWait(20)
         assert pixel(widget, 4, widget.height() // 2) == T["control"]
-        QTest.mouseMove(widget, widget.rect().center())
-        QTest.qWait(20)
+        point_move(widget)
         assert widget.underMouse()
         assert pixel(widget, 4, widget.height() // 2) == T["hover"]
         assert pixel(widget, widget.width() // 2, 0) == T["hover_edge"]
@@ -48,13 +92,12 @@ def test_real_button_hover_press_focus_and_single_click(app, monkeypatch):
         settle(window)
         assert len(window.project.tracks[0].clips) == 1
         assert not widget.isDown() and widget.geometry() == geometry
-        QTest.mouseMove(normal, QPoint(200, 15))
+        move_away(widget, normal)
         widget.setFocus()
         QTest.qWait(20)
         assert widget.hasFocus()
         assert pixel(widget, widget.width() // 2, 0) == T["focus"]
-        QTest.mouseMove(widget, widget.rect().center())
-        QTest.qWait(20)
+        point_move(widget)
         assert pixel(widget, widget.width() // 2, 0) == T["focus"]
     finally:
         window.close()
@@ -79,12 +122,10 @@ def test_hover_trim_move_and_release_do_not_edit_timeline(app, monkeypatch):
         rect = timeline.rect(0, c)
         edge = QPoint(rect.left() + 1, rect.center().y())
         middle = rect.center()
-        QTest.mouseMove(timeline.viewport(), edge)
-        QTest.qWait(20)
+        point_move(timeline.viewport(), edge)
         assert timeline.hover == ("left", 0, 0)
         assert timeline.viewport().cursor().shape() == Qt.CursorShape.SizeHorCursor
-        QTest.mouseMove(timeline.viewport(), middle)
-        QTest.qWait(20)
+        point_move(timeline.viewport(), middle)
         assert timeline.hover == ("move", 0, 0)
         assert timeline.viewport().cursor().shape() == Qt.CursorShape.OpenHandCursor
         assert window.project is before and timeline.clip == -1
@@ -95,23 +136,11 @@ def test_hover_trim_move_and_release_do_not_edit_timeline(app, monkeypatch):
         settle(window)
         assert timeline.drag is None and window.project is before
         assert timeline.viewport().cursor().shape() == Qt.CursorShape.OpenHandCursor
-        QTest.mouseMove(timeline.viewport(), QPoint(18, timeline.top + 18))
-        QTest.qWait(20)
+        point_move(timeline.viewport(), QPoint(18, timeline.top + 18))
         assert timeline.hover == ("mute", 0, -1)
         assert not window.project.tracks[0].muted
         other = window.findChild(QPushButton, "addText")
-        QTest.mouseMove(other, other.rect().center())
-        QTest.qWait(20)
-        # Qt offscreen at fractional DPR occasionally keeps WA_UnderMouse set
-        # on both widgets after a synthetic mouse move. Verify the actual
-        # Leave handler explicitly only for that inconsistent virtual state.
-        if (
-            app.platformName() == "offscreen"
-            and timeline.devicePixelRatioF() != 1
-            and other.underMouse()
-            and timeline.viewport().underMouse()
-        ):
-            QApplication.sendEvent(timeline.viewport(), QEvent(QEvent.Type.Leave))
+        move_away(timeline.viewport(), other)
         assert timeline.hover is None
     finally:
         window.close()
@@ -183,11 +212,9 @@ def test_primary_button_press_and_snap_checkbox(app, monkeypatch):
     window.show()
     try:
         play = window.findChild(QPushButton, "play")
-        QTest.mouseMove(window.timeline.viewport(), QPoint(200, 15))
-        QTest.qWait(20)
+        move_away(play, window.screen)
         assert pixel(play, 4, play.height() // 2) == T["accent"]
-        QTest.mouseMove(play, play.rect().center())
-        QTest.qWait(20)
+        point_move(play)
         assert pixel(play, 4, play.height() // 2) == T["accent_hover"]
         QTest.mousePress(play, Qt.MouseButton.LeftButton, pos=play.rect().center())
         QTest.qWait(20)

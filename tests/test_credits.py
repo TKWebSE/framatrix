@@ -8,7 +8,7 @@ from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
 
 from fmx import credits, storage
-from fmx.model import Asset, Clip, Credit, Key, Project, Track
+from fmx.model import Asset, Clip, Credit, Key, Project, Promotion, Track
 from tests.test_ui import choose, click, import_image
 
 pytest_plugins = ["tests.test_ui"]
@@ -47,6 +47,27 @@ def test_used_only_with_font_sound_and_duplicates(tmp_path):
     p.tracks[-1].clips[1].keys = [Key(0, 0, 0, 1, 0)]
     p.tracks[-2].muted = True
     assert credits.report(p)[0] == "BGM\n\n効果音"
+
+
+@pytest.mark.parametrize(
+    "url,expected",
+    [
+        ("https://www.amazon.co.jp/dp/B000000000?tag=test-22", True),
+        ("https://amazon.co.jp/dp/B000000000", True),
+        ("https://AMZN.to/abc", True),
+        ("https://amzn.asia/d/abc", True),
+        ("https://www.amazon.co.jp.example.com/dp/B000000000", False),
+        ("https://notamazon.co.jp/", False),
+        ("https://example.com/?next=https://amzn.to/abc", False),
+        ("", False),
+    ],
+)
+def test_amazon_link_adds_the_associate_wording(url, expected):
+    text, warnings = credits.report(Project(promotion=Promotion("作品", "物語", "", url)))
+    assert text.count("Amazonのアソシエイトとして、") == expected
+    assert text.count("公開者名未入力・公開前に差し替え") == expected
+    assert text.count("は適格販売により収入を得ています。") == expected
+    assert sum("Amazon" in warning for warning in warnings) == expected
 
 
 def test_credit_file_roundtrip_and_legacy(tmp_path):

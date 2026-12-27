@@ -1,7 +1,13 @@
-"""Minimal VOICEVOX talk client. No endpoint setting, proxies, redirects or logging."""
+"""Minimal VOICEVOX talk client. No endpoint setting, proxies or redirects.
+
+A rejected response logs the name of the failed check to stderr for developers. Scripts,
+request URLs and response data never reach the log.
+"""
 
 import json
+import logging
 import os
+import re
 import struct
 from contextlib import closing, suppress
 from http.client import HTTPConnection, HTTPException
@@ -25,27 +31,35 @@ OFFLINE = "VOICEVOX に接続できません。公式版を起動し、127.0.0.1
 TIMEOUT_MSG = "VOICEVOX がタイムアウトしました。台本を短くして再試行してください。"
 
 
+log = logging.getLogger(__name__)
+
+
 class VoiceError(Exception):
     """Only fixed messages may reach the UI. Never print engine data or request URLs."""
 
 
-def check(condition):
+def check(condition, reason="unexpected JSON structure or value"):
+    """Reasons are fixed text and checked numbers, never text taken from the engine."""
     if not condition:
+        log.warning("VOICEVOX response rejected: %s", reason)
         raise VoiceError(INVALID)
 
 
 def unique(pairs):
     result = dict(pairs)
-    check(len(result) == len(pairs))
+    check(len(result) == len(pairs), "duplicate JSON key")
     return result
 
 
 def decode(data):
     try:
         return json.loads(
-            data.decode("utf-8"), object_pairs_hook=unique, parse_constant=lambda _: check(False)
+            data.decode("utf-8"),
+            object_pairs_hook=unique,
+            parse_constant=lambda _: check(False, "NaN or Infinity in JSON"),
         )
     except (ValueError, RecursionError):
+        log.warning("VOICEVOX response rejected: not valid UTF-8 JSON")
         raise VoiceError(INVALID) from None
 
 
@@ -82,7 +96,7 @@ def styles(data):
 
 def numeric(obj, key, low, high):
     value = obj.get(key)
-    check(type(value) in (int, float) and low <= value <= high)
+    check(type(value) in (int, float) and low <= value <= high, f"{key} is missing or outside {low}-{high}")
     return value
 
 
@@ -157,23 +171,27 @@ def duration(wav):
     # Official Engine emits a canonical PCM16 mono file. Reject extra chunks,
     # trailing bytes, malformed block sizes and truncated or empty sample data.
     length = len(wav) - 44
-    check(0 < length <= MAX_WAV - 44 and length % 2 == 0)
-    header = struct.pack(
-        "<4sI8sIHHIIHH4sI",
-        b"RIFF",
-        length + 36,
-        b"WAVEfmt ",
-        16,
-        1,
-        1,
-        RATE,
-        RATE * 2,
-        2,
-        16,
-        b"data",
-        length,
-    )
-    check(wav[:44] == header)
+    check(0 < length <= MAX_WAV - 44 and length % 2 == 0, f"WAV size {len(wav)} bytes")
+    for (field, expected), actual in zip(
+        (
+            ("RIFF id", b"RIFF"),
+            ("RIFF size", length + 36),
+            ("WAVE and fmt ids", b"WAVEfmt "),
+            ("fmt chunk size", 16),
+            ("format tag", 1),
+            ("channels", 1),
+            ("sample rate", RATE),
+            ("byte rate", RATE * 2),
+            ("block align", 2),
+            ("bits per sample", 16),
+            ("data id", b"data"),
+            ("data size", length),
+        ),
+        struct.unpack("<4sI8sIHHIIHH4sI", wav[:44]),
+        strict=True,
+    ):
+        found = f" is {actual}, expected {expected}" if type(actual) is int else ""
+        check(actual == expected, f"WAV header: {field}{found or ' differs'}")
     return length / (RATE * 2)
 
 
@@ -230,29 +248,33 @@ class Engine:
                 client.request(method, path, body, headers)
                 with client.getresponse() as response:
                     if response.status != 200:
+                        log.warning("VOICEVOX answered HTTP %d", response.status)
                         raise VoiceError("VOICEVOX が処理できませんでした。話者と台本を確認してください。")
-                    check(
-                        response.headers.get_content_type()
-                        == (
-                            "audio/wav"
-                            if audio
-                            else "image/png"
-                            if png_limit is not None
-                            else "application/json"
-                        )
+                    expected = (
+                        "audio/wav"
+                        if audio
+                        else "image/png"
+                        if png_limit is not None
+                        else "application/json"
                     )
-                    check(not response.headers.get_all("Transfer-Encoding"))
-                    check(not response.headers.get_all("Content-Encoding"))
+                    mime = response.headers.get_content_type()
+                    shown = (
+                        mime if re.fullmatch(r"[a-z0-9.+-]{1,40}/[a-z0-9.+-]{1,40}", mime) else "invalid"
+                    )
+                    check(mime == expected, f"Content-Type is {shown}, expected {expected}")
+                    for header in ("Transfer-Encoding", "Content-Encoding"):
+                        check(not response.headers.get_all(header), f"{header} is present")
                     sizes = response.headers.get_all("Content-Length", [])
+                    check(len(sizes) == 1, f"{len(sizes)} Content-Length headers")
                     check(
-                        len(sizes) == 1 and sizes[0].isascii() and sizes[0].isdigit() and len(sizes[0]) <= 9
+                        sizes[0].isascii() and sizes[0].isdigit() and len(sizes[0]) <= 9,
+                        "Content-Length is not a short decimal number",
                     )
                     size = int(sizes[0])
-                    check(
-                        0 < size <= (MAX_WAV if audio else png_limit if png_limit is not None else max_json)
-                    )
+                    limit = MAX_WAV if audio else png_limit if png_limit is not None else max_json
+                    check(0 < size <= limit, f"Content-Length {size}, limit {limit}")
                     data = response.read(size)
-                    check(len(data) == size)
+                    check(len(data) == size, f"received {len(data)} of {size} bytes")
                     return data
         except TimeoutError:
             raise VoiceError(TIMEOUT_MSG) from None

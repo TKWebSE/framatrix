@@ -164,6 +164,7 @@ def test_narrated_scenes_credits_and_reopen(window, manga, engine, output, still
     # Select a generated caption on the actual timeline and edit it in the inspector.
     before = deepcopy(p)
     caption = captions[0]
+    assert window.current is caption and window.frame == 0
     timeline = window.timeline
     QTest.mouseClick(
         timeline.viewport(), Qt.MouseButton.LeftButton, pos=timeline.rect(lane, caption).center()
@@ -208,7 +209,15 @@ def test_silent_requires_images_and_permission(window, manga, engine, output, st
         d.lines[0].setPlainText(script)
         assert not d.generate.isEnabled()
     d.lines[0].setPlainText("猫\n" * 20)
+    QTest.keyClick(d.edit_scene, Qt.Key.Key_End)
     description = generate(window, d)
+    shots = clips(window.project, "video")
+    assert len(shots) == 5 and window.frame == shots[-1].start
+    assert window.current.start == window.frame
+    assert window.project.tracks[window.lane].name == "字幕"
+    assert window.inspector.controls["text"].toPlainText() == window.current.text
+    assert window.inspector.controls["text"].isVisible()
+    assert window.project == window.saved and not window.history.past
     assert not clips(window.project, "narration")
     captions = clips(window.project, "subtitle")
     assert all(len(c.text.splitlines()) <= 2 for c in captions)
@@ -330,3 +339,33 @@ def test_another_editor_saves_during_discard_question(window, dialogs, output, s
     assert dialogs and "変更" in dialogs[-1]
     (generated,) = output.rglob("*.fmx")
     assert clips(storage.load(generated), "subtitle")[0].text == "別の編集"
+
+
+def test_storyboard_follows_reviewed_image_order_and_silent_timing(
+    window, manga, output, still, monkeypatch
+):
+    d = manga
+    d.silent.setChecked(True)
+    add_image(d, monkeypatch, still)
+    second = still.with_name("青.png")
+    image = QImage(90, 160, QImage.Format.Format_RGB32)
+    image.fill(QColor("blue"))
+    assert image.save(str(second))
+    add_image(d, monkeypatch, second, append=True)
+    d.confirmed.setChecked(True)
+    original = d.draft()
+    click(d, "mangaSwap1", wait=False)
+    assert d.draft().lines == original.lines and d.confirmed.isChecked()
+    assert d.images == original.images[::-1] and d.digests == original.digests[::-1]
+    for i, shot in enumerate(d.shots):
+        pix = shot.pixmap().toImage()
+        assert pix.pixelColor(0, 0) == QColor("blue" if i % 2 == 0 else "red")
+    d.lines[0].clear()
+    assert not d.generate.isEnabled() and d.durations[0].text() == "— 秒"
+    d.lines[0].setPlainText("旅のはじまり。" * 8)
+    times = [label.text() for label in d.durations]
+    generate(window, d)
+    project = window.project
+    shots = clips(project, "video")
+    assert times == [f"{clip.length / project.fps:.1f} 秒" for clip in shots]
+    assert [Path(project.assets[c.asset].path) for c in shots] == [second, still, second, still, second]

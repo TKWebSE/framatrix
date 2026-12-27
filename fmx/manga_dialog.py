@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 
 from . import storage, voice_art, voicevox
 from .controls import button, combo, label, row, spin
-from .manga import DEFAULT_LINES, Draft, ImageChanged, build, image_digest
+from .manga import DEFAULT_LINES, FPS, Draft, ImageChanged, build, image_digest, scene_lengths
 from .model import check_public_url, require
 
 FORMATS = {".png": b"png", ".jpg": b"jpeg", ".jpeg": b"jpeg", ".webp": b"webp", ".bmp": b"bmp"}
@@ -89,9 +89,10 @@ class MangaDialog(QDialog):
         self.images = self.digests = ()
         self.thumbnails = []
         self.setWindowTitle("自動生成モード  •  FRAMATRIX")
-        self.resize(970, 640)
+        self.resize(1060, 700)
         self.setStyleSheet("""
-            QLabel#scene { color:#9fb5c8; font-size:12px; font-weight:bold; }
+            QLabel#duration { color:#80e4cc; font-size:13px; font-weight:bold; }
+            QLabel#scene { color:#e6edf3; font-size:12px; font-weight:bold; }
             QLabel#thumb { color:#77899f; background:#10151e; border-radius:4px; }
             QPlainTextEdit { padding:2px 7px; }
             QLineEdit:focus, QPlainTextEdit:focus { border-color:#64deca; }
@@ -107,13 +108,17 @@ class MangaDialog(QDialog):
         content.setContentsMargins(0, 0, 0, 0)
         content.setSpacing(10)
         self.template = combo(["漫画紹介（縦型／約60秒）"], "mangaTemplate")
+        self.edit_scene = combo([f"{i:02}  {scene}" for i, scene in enumerate(SCENES, 1)], "mangaEditScene")
+        self.edit_scene.setAccessibleName("生成後に開く場面")
+        self.edit_scene.setToolTip("選んだ場面の先頭字幕をタイムラインで開きます。全5場面が生成されます。")
         content.addWidget(
             row(
                 label("自動生成モード", "logo"),
                 None,
                 label("テンプレート  ", "hint"),
                 self.template,
-                label("   9:16    1080 × 1920", "clock"),
+                label("   9:16   1080 × 1920    ", "clock"),
+                row(label("  生成後に開く場面", "hint"), self.edit_scene),
             )
         )
         columns = QHBoxLayout()
@@ -142,19 +147,26 @@ class MangaDialog(QDialog):
         self.confirmed.toggled.connect(self.update_controls)
         self.silent.toggled.connect(self.update_controls)
         self.styles.currentIndexChanged.connect(self.selection_changed)
-        self.update_controls()
+        self.edit_scene.currentIndexChanged.connect(self.highlight_scene)
+        self.highlight_scene(0)
+        self.paint_previews()
+
+    def highlight_scene(self, index):
+        for i, shot in enumerate(self.shots):
+            shot.setStyleSheet("border: 2px solid #80e4cc;" if i == index else "")
 
     def script_panel(self):
         frame, layout = panel()
         self.count = label("", "hint")
-        layout.addWidget(row(label("作品と台本", "panelTitle"), None, self.count))
-        layout.addWidget(
-            label("初期内容は架空の作例です。紹介する作品に合わせて編集してください。", "hint")
-        )
+        layout.addWidget(row(label("ストーリーボード", "panelTitle"), None, self.count))
+        layout.addWidget(label("初期内容は架空の作例です。各場面の台本は100文字までです。", "hint"))
         self.title = field("mangaTitle", "作品名", "星を届ける夜")
         self.genre = field("mangaGenre", "ジャンル", "ファンタジー")
         layout.addWidget(row(label("作品名"), self.title, label("  ジャンル"), self.genre))
         self.lines = []
+        self.shots = []
+        self.durations = []
+        self.sources = []
         grid = QGridLayout()
         grid.setSpacing(8)
         for i, (scene, line) in enumerate(zip(SCENES, DEFAULT_LINES, strict=True)):
@@ -168,9 +180,25 @@ class MangaDialog(QDialog):
             edit.setPlainText(line)
             edit.document().setDocumentMargin(3)
             edit.setMinimumHeight(44)
-            grid.addWidget(label(f"0{i + 1}   {scene}", "scene"), i, 0, Qt.AlignmentFlag.AlignTop)
-            grid.addWidget(edit, i, 1)
-            grid.setRowStretch(i, (2, 1, 3, 3, 2)[i])
+            shot = label("＋", "thumb")
+            shot.setFixedSize(36, 64)
+            shot.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            shot.setAccessibleName(f"{scene}のプレビュー")
+            self.shots.append(shot)
+            duration = label("", "duration")
+            source = label("画像なし", "hint")
+            self.durations.append(duration)
+            self.sources.append(source)
+            details = QVBoxLayout()
+            details.setSpacing(2)
+            details.addWidget(label(f"0{i + 1}  {scene}", "scene"))
+            details.addWidget(duration)
+            details.addWidget(source)
+            grid.addWidget(shot, i, 0)
+            grid.addLayout(details, i, 1)
+            grid.addWidget(edit, i, 2)
+            grid.setColumnStretch(2, 1)
+            grid.setRowStretch(i, 1)
             self.lines.append(edit)
         layout.addLayout(grid, 1)
         layout.addWidget(label("作品名・ジャンルを変更すると、02 の文章を自動で更新します。", "hint"))
@@ -182,8 +210,21 @@ class MangaDialog(QDialog):
         self.add = button("＋ 追加", "mangaAdd", lambda: self.choose_images(True))
         layout.addWidget(row(label("画像   1〜5枚", "panelTitle"), None, self.add, self.pick))
         self.slots = []
+        self.swaps = []
         strip = QHBoxLayout()
+        strip.setSpacing(4)
         for i in range(5):
+            if i:
+                swap = button(
+                    "⇄",
+                    f"mangaSwap{i}",
+                    lambda n=i: self.swap_images(n),
+                    f"画像{i}と画像{i + 1}を入れ替える",
+                )
+                swap.setFixedWidth(32)
+                swap.setStyleSheet("padding:0; font-size:17px;")
+                self.swaps.append(swap)
+                strip.addWidget(swap)
             slot = label(f"0{i + 1}", "thumb")
             slot.setAlignment(Qt.AlignmentFlag.AlignCenter)
             slot.setFixedSize(45, 80)
@@ -252,8 +293,22 @@ class MangaDialog(QDialog):
         self.digests = tuple(digest for _, _, digest in entries)
         self.update_previews()
 
+    def swap_images(self, right):
+        if self.job or not 0 < right < len(self.images):
+            return
+        # Only the order changes. Keep the exact reviewed bytes with their paths.
+        entries = list(zip(self.images, self.thumbnails, self.digests, strict=True))
+        entries[right - 1], entries[right] = entries[right], entries[right - 1]
+        self.images, self.thumbnails, self.digests = zip(*entries, strict=True)
+        self.paint_previews()
+
     def update_previews(self):
         self.confirmed.setChecked(False)
+        self.paint_previews()
+
+    def paint_previews(self):
+        for i, swap in enumerate(self.swaps, 1):
+            swap.setEnabled(i < len(self.images))
         for i, slot in enumerate(self.slots):
             if i >= len(self.thumbnails):
                 slot.setText(f"0{i + 1}")
@@ -266,6 +321,21 @@ class MangaDialog(QDialog):
             slot.setPixmap(
                 QPixmap.fromImage(image).scaled(
                     slot.size(),
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+            )
+        for i, shot in enumerate(self.shots):
+            if not self.images:
+                shot.setText("＋")
+                self.sources[i].setText("画像なし")
+                continue
+            source = i % len(self.images)
+            self.sources[i].setText(f"画像 {source + 1}")
+            image = self.slots[source].pixmap()
+            shot.setPixmap(
+                image.scaled(
+                    shot.size(),
                     Qt.AspectRatioMode.KeepAspectRatio,
                     Qt.TransformationMode.SmoothTransformation,
                 )
@@ -311,7 +381,13 @@ class MangaDialog(QDialog):
     def update_controls(self):
         draft = self.draft()
         issue = self.issue(draft)
-        self.count.setText(f"全 {sum(map(len, draft.lines))} 文字   •   各場面 100文字まで")
+        valid = all(1 <= len(line) <= 100 for line in draft.lines)
+        lengths = scene_lengths(draft.lines, [0] * len(SCENES)) if valid else []
+        timing = "無音 60秒" if self.silent.isChecked() else "尺は目安・音声生成後に確定"
+        self.count.setText(f"{timing}   •   全 {sum(map(len, draft.lines))} 文字")
+        for i, duration in enumerate(self.durations):
+            duration.setText(f"{lengths[i] / FPS:.1f} 秒" if valid else "— 秒")
+            duration.setToolTip(f"{lengths[i]} フレーム（{FPS} fps）" if valid else "各場面 1〜100文字")
         self.form.setEnabled(self.job is None)
         self.pick.setText("選び直す" if self.images else "画像を選択")
         self.add.setEnabled(0 < len(self.images) < 5)

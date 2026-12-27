@@ -79,7 +79,7 @@ def load_voice(d, engine):
     d.speed.setValue(1.1)
     assert engine.calls == [
         ("GET", "/speakers", {}, b""),
-        ("GET", "/speaker_info", {"speaker_uuid": [TEST_UUID], "resource_format": ["base64"]}, b""),
+        ("GET", "/speaker_info", {"speaker_uuid": [TEST_UUID], "resource_format": ["url"]}, b""),
     ]
 
 
@@ -246,7 +246,7 @@ def test_image_changed_after_preview_requires_reselection(
     if not during_synthesis:
         assert engine.calls == [
             ("GET", "/speakers", {}, b""),
-            ("GET", "/speaker_info", {"speaker_uuid": [TEST_UUID], "resource_format": ["base64"]}, b""),
+            ("GET", "/speaker_info", {"speaker_uuid": [TEST_UUID], "resource_format": ["url"]}, b""),
         ]
 
 

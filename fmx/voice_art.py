@@ -1,7 +1,9 @@
-"""Optional VOICEVOX character images. UI-only, memory-only, never fetch URLs."""
+"""Optional VOICEVOX character images. UI-only, memory-only, only verified official loopback resources."""
 
 import base64
 import binascii
+import hashlib
+import re
 import struct
 from collections import Counter
 from dataclasses import dataclass
@@ -14,8 +16,8 @@ from PySide6.QtGui import QColor, QIcon, QImage, QImageReader, QPainter, QPixmap
 
 from . import voicevox
 
-# speaker_info includes unused voice_samples, so it needs a larger JSON limit
-# than audio_query. These limits never apply to speech-generation responses.
+# Older engines can ignore the URL format parameter and return base64 samples.
+# Keep the response cap for compatibility; do not fetch voice samples by URL.
 ART_RESPONSE = 16 * 1024**2
 ART_TOTAL = 128 * 1024**2
 ART_SECONDS = 16
@@ -73,6 +75,10 @@ def image(value, size):
         raw = base64.b64decode(value, validate=True)
     except (ValueError, binascii.Error):
         return None
+    return decode_png(raw, size)
+
+
+def decode_png(raw, size):
     if not (33 <= len(raw) <= PNG_LIMIT and raw.startswith(PNG_SIGNATURE + b"\0\0\0\rIHDR")):
         return None
     width, height = struct.unpack_from(">II", raw, 16)
@@ -94,10 +100,10 @@ def image(value, size):
     return result
 
 
-def images(info, keys, deadline=float("inf")):
+def images(info, keys, deadline=float("inf"), load=image):
     if not isinstance(info, dict):
         return {}
-    portrait = image(info.get("portrait"), 256)
+    portrait = load(info.get("portrait"), 256)
     records = info.get("style_infos")
     valid = {}
     if isinstance(records, list) and len(records) <= 1024:
@@ -112,10 +118,68 @@ def images(info, keys, deadline=float("inf")):
                 or counts[record["id"]] != 1
             ):
                 continue
-            icon = image(record.get("icon"), 96)
-            specific = image(record.get("portrait"), 256)
+            icon = load(record.get("icon"), 96)
+            specific = load(record.get("portrait"), 256)
             valid[record["id"]] = (icon or specific or portrait, specific or portrait or icon)
     return {key: valid.get(key, (portrait, portrait)) for key in keys}
+
+
+def resource_path(value):
+    """Allow only the Engine's exact content-addressed local PNG endpoint."""
+    if not isinstance(value, str):
+        return None
+    prefix = f"http://127.0.0.1:{voicevox.PORT}"
+    if not value.startswith(prefix):
+        return None
+    path = value[len(prefix) :]
+    return path if re.fullmatch(r"/_resources/[0-9a-f]{64}", path) else None
+
+
+class ArtReader:
+    """Per-fetch byte/time limits and deduplicated resized images, no disk cache."""
+
+    def __init__(self, engine, deadline):
+        self.engine = engine
+        self.deadline = deadline
+        self.total = 0
+        self.cache = {}
+
+    def request(self, path, *, png=False):
+        seconds = min(ART_REQUEST_SECONDS, self.deadline - monotonic())
+        remaining = ART_TOTAL - self.total
+        if seconds <= 0 or remaining <= 0:
+            raise voicevox.VoiceError(voicevox.INVALID)
+        raw = self.engine._request(
+            "GET",
+            path,
+            timeout=seconds,
+            **(
+                {"png_limit": min(PNG_LIMIT, remaining)}
+                if png
+                else {"max_json": min(ART_RESPONSE, remaining)}
+            ),
+        )
+        self.total += len(raw)
+        return raw
+
+    def load(self, value, size):
+        path = resource_path(value)
+        if path is None:
+            return image(value, size)
+        key = (path, size)
+        if key in self.cache:
+            return self.cache[key]
+        try:
+            raw = self.request(path, png=True)
+            # The official Engine uses a SHA-256 of the resource as its ID.
+            result = (
+                decode_png(raw, size) if hashlib.sha256(raw).hexdigest() == path.rsplit("/", 1)[1] else None
+            )
+        except voicevox.VoiceError:
+            self.engine.checkpoint()
+            result = None
+        self.cache[key] = result
+        return result
 
 
 def catalog(engine):
@@ -125,13 +189,13 @@ def catalog(engine):
     groups = [(speaker_uuid(s.get("speaker_uuid")), s) for s in data]
     counts = Counter(uuid for uuid, _ in groups)
     art = {}
-    total = 0
     deadline = monotonic() + ART_SECONDS
+    reader = ArtReader(engine, deadline)
     talk_keys = {key for _, _, key in choices}
     for uuid, speaker in groups:
         engine.checkpoint()
         remaining = deadline - monotonic()
-        if remaining <= 0 or ART_TOTAL - total <= 0:
+        if remaining <= 0 or ART_TOTAL - reader.total <= 0:
             break
         if uuid is None or counts[uuid] != 1:
             continue
@@ -147,17 +211,12 @@ def catalog(engine):
         keys = set(sorted(keys)[: max(0, ART_PIXMAPS - len(art))])
         if not keys:
             break
-        # Format explicitly base64; older engines default to base64.
-        query = urlencode({"speaker_uuid": uuid, "resource_format": "base64"})
+        # URL metadata is small; only fetch validated portrait/icon resources.
+        # Old engines may return ordinary base64, supported without extra GETs.
+        query = urlencode({"speaker_uuid": uuid, "resource_format": "url"})
         try:
-            raw = engine._request(
-                "GET",
-                "/speaker_info?" + query,
-                max_json=min(ART_RESPONSE, ART_TOTAL - total),
-                timeout=min(ART_REQUEST_SECONDS, remaining),
-            )
-            total += len(raw)
-            art.update(images(voicevox.decode(raw), keys, deadline))
+            raw = reader.request("/speaker_info?" + query)
+            art.update(images(voicevox.decode(raw), keys, deadline, reader.load))
         except voicevox.VoiceError:
             # Failed artwork is nonfatal, but explicit cancellation is not.
             engine.checkpoint()

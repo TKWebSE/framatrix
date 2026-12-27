@@ -207,7 +207,7 @@ def prepare(editor, engine):
     wait_until(lambda: styles.count() == 2, timeout=10)
     assert engine.calls == [
         ("GET", "/speakers", {}, b""),
-        ("GET", "/speaker_info", {"speaker_uuid": [TEST_UUID], "resource_format": ["base64"]}, b""),
+        ("GET", "/speaker_info", {"speaker_uuid": [TEST_UUID], "resource_format": ["url"]}, b""),
     ]
     QTest.keyClick(styles, Qt.Key.Key_End)
     assert "小声" in styles.currentText()
@@ -336,7 +336,7 @@ def test_invalid_script_and_existing_file_do_not_send_text(editor, engine, monke
     assert not editor.project.assets and not editor.project.duration
     assert engine.calls == [
         ("GET", "/speakers", {}, b""),
-        ("GET", "/speaker_info", {"speaker_uuid": [TEST_UUID], "resource_format": ["base64"]}, b""),
+        ("GET", "/speaker_info", {"speaker_uuid": [TEST_UUID], "resource_format": ["url"]}, b""),
     ]
 
 

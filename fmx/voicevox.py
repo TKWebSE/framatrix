@@ -207,7 +207,9 @@ class Engine:
         if self.stopped.is_set():
             raise VoiceError("中止しました。")
 
-    def _request(self, method, path, body=None, *, audio=False, max_json=MAX_JSON, timeout=None):
+    def _request(
+        self, method, path, body=None, *, audio=False, max_json=MAX_JSON, timeout=None, png_limit=None
+    ):
         timeout = TIMEOUT if timeout is None else min(timeout, TIMEOUT)
         self.checkpoint()
         expired = Event()
@@ -231,7 +233,13 @@ class Engine:
                         raise VoiceError("VOICEVOX が処理できませんでした。話者と台本を確認してください。")
                     check(
                         response.headers.get_content_type()
-                        == ("audio/wav" if audio else "application/json")
+                        == (
+                            "audio/wav"
+                            if audio
+                            else "image/png"
+                            if png_limit is not None
+                            else "application/json"
+                        )
                     )
                     check(not response.headers.get_all("Transfer-Encoding"))
                     check(not response.headers.get_all("Content-Encoding"))
@@ -240,7 +248,9 @@ class Engine:
                         len(sizes) == 1 and sizes[0].isascii() and sizes[0].isdigit() and len(sizes[0]) <= 9
                     )
                     size = int(sizes[0])
-                    check(0 < size <= (MAX_WAV if audio else max_json))
+                    check(
+                        0 < size <= (MAX_WAV if audio else png_limit if png_limit is not None else max_json)
+                    )
                     data = response.read(size)
                     check(len(data) == size)
                     return data

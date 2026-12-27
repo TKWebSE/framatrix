@@ -120,3 +120,89 @@ def test_art_network_failure_does_not_disable_voice(monkeypatch, mode):
         finally:
             server.shutdown()
             thread.join()
+
+
+@pytest.mark.parametrize("failure", [None, "hash", "mime", "redirect"])
+def test_official_resource_url_only(monkeypatch, failure):
+    import hashlib
+    import json
+
+    raw = base64.b64decode(dummy_png((10, 100, 200)))
+    digest = hashlib.sha256(raw).hexdigest()
+    path = "/_resources/" + digest
+    fake_path = "/_resources/" + "f" * 64
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(self.path)
+            origin = f"http://127.0.0.1:{self.server.server_port}"
+            mime = "application/json"
+            status = 200
+            if self.path == "/speakers":
+                payload = json.dumps(
+                    [
+                        {
+                            "name": "Test",
+                            "speaker_uuid": "51a95de5-0334-4c4a-97b8-b7515abb723c",
+                            "styles": [{"name": "one", "id": 1}, {"name": "two", "id": 2}],
+                        }
+                    ]
+                ).encode()
+            elif self.path.startswith("/speaker_info?"):
+                assert "resource_format=url" in self.path
+                payload = json.dumps(
+                    {
+                        "portrait": origin + path,
+                        "style_infos": [
+                            {"id": 1, "icon": origin + path, "voice_samples": [origin + fake_path]},
+                            {
+                                "id": 2,
+                                "icon": "http://127.0.0.1.evil.invalid:50021" + path,
+                                "portrait": origin + path + "?x=1",
+                            },
+                        ],
+                    }
+                ).encode()
+            elif self.path == path:
+                payload = raw if failure != "hash" else raw[:-1] + b"0"
+                mime = "image/png" if failure != "mime" else "audio/wav"
+                status = 302 if failure == "redirect" else 200
+            else:
+                pytest.fail("unexpected resource path " + self.path)
+            try:
+                self.send_response(status)
+                self.send_header("Location", origin + fake_path)
+                self.send_header("Content-Type", mime)
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+        def log_message(self, *args):
+            pass
+
+    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        monkeypatch.setattr(voicevox, "PORT", server.server_port)
+        thread = Thread(target=server.serve_forever, args=(0.01,))
+        thread.start()
+        try:
+            result = voice_art.catalog(voicevox.Engine())
+            assert len(result) == 2
+            assert seen[0] == "/speakers" and seen[1].startswith("/speaker_info?")
+            assert seen[2:] == [path, path]  # portrait and 96px icon; never voice samples
+            for choice in result:
+                assert (choice.icon is not None) == (failure is None)
+                assert (choice.portrait is not None) == (failure is None)
+            for value in (
+                "https://example.invalid" + path,
+                f"http://127.0.0.1:{server.server_port}/_resources/../{digest}",
+                f"http://127.0.0.1:{server.server_port}{path}?x=1",
+                f"http://127.0.0.1:{server.server_port}@example.invalid{path}",
+                "file:///etc/passwd",
+            ):
+                assert voice_art.resource_path(value) is None
+        finally:
+            server.shutdown()
+            thread.join()

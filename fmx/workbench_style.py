@@ -12,6 +12,13 @@ TOKENS = {
     "control": "#282C31",
     "hover": "#34393F",
     "pressed": "#41474E",
+    "hover_edge": "#819A94",
+    "control_press": "#20242A",
+    "press_edge": "#63887E",
+    "accent_press": "#78BFA9",
+    "accent_tone_hover": "#344C42",
+    "accent_tone_press": "#1D302A",
+    "danger_press": "#382326",
     "border": "#393E45",
     "line": "#30343A",
     "grid": "#32363C",
@@ -73,10 +80,20 @@ QPushButton, QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox, QPlainTextEdit {
   selection-color: $text; selection-background-color: $accent_tone;
 }
 QPushButton { min-height: 16px; }
-QPushButton:hover, QComboBox:hover { background: $hover; }
-QPushButton:pressed { background: $pressed; }
-QPushButton:focus, QComboBox:focus, QLineEdit:focus, QSpinBox:focus,
-QDoubleSpinBox:focus, QPlainTextEdit:focus, QCheckBox:focus {
+QPushButton:enabled:hover {
+  background: $hover; border-color: $hover_edge;
+}
+/* Preserve the same total padding and hit area: the text sinks by 1 logical px. */
+QPushButton:enabled:pressed {
+  background: $control_press; border-color: $press_edge;
+  padding: 6px 8px 4px 8px;
+}
+QLineEdit:enabled:hover, QSpinBox:enabled:hover, QDoubleSpinBox:enabled:hover,
+QComboBox:enabled:hover, QPlainTextEdit:enabled:hover { border-color: $hover_edge; }
+QComboBox:enabled:hover { background: $hover; }
+QComboBox:enabled:on { background: $control_press; border-color: $accent; }
+QPushButton:enabled:focus, QComboBox:enabled:focus, QLineEdit:enabled:focus, QSpinBox:enabled:focus,
+QDoubleSpinBox:enabled:focus, QPlainTextEdit:enabled:focus, QCheckBox:enabled:focus {
   border: 1px solid $focus;
 }
 QCheckBox { border: 1px solid transparent; padding: 2px; spacing: 6px; }
@@ -87,21 +104,39 @@ QCheckBox::indicator {
 QCheckBox::indicator:checked {
   background: $accent; border-color: $accent; image: url("$check");
 }
+QCheckBox::indicator:enabled:hover { border-color: $accent; }
+QCheckBox::indicator:checked:enabled:hover { background: $accent_hover; }
+QCheckBox::indicator:enabled:pressed { background: $control_press; border-color: $press_edge; }
+QCheckBox::indicator:checked:enabled:pressed { background: $accent_press; border-color: $accent; }
 QCheckBox::indicator:disabled { background: $control; border-color: $border; }
 QPushButton#generateVoice:enabled, QPushButton#exportVideo:enabled, QPushButton#play:enabled {
   background: $accent; color: $accent_ink; font-weight: bold; border-color: $accent;
 }
-QPushButton#generateVoice:hover, QPushButton#exportVideo:hover, QPushButton#play:hover { background: $accent_hover; }
-QPushButton#generateVoice:focus, QPushButton#exportVideo:focus, QPushButton#play:focus {
+QPushButton#generateVoice:enabled:hover, QPushButton#exportVideo:enabled:hover,
+QPushButton#play:enabled:hover {
+  background: $accent_hover; border-color: $accent_hover;
+}
+QPushButton#generateVoice:enabled:pressed, QPushButton#exportVideo:enabled:pressed,
+QPushButton#play:enabled:pressed {
+  background: $accent_press; border-color: $accent_ink; padding: 6px 8px 4px 8px;
+}
+QPushButton#generateVoice:enabled:focus, QPushButton#exportVideo:enabled:focus, QPushButton#play:enabled:focus {
   border-color: $accent_ink;
 }
 QPushButton#importMedia:enabled, QPushButton#applyClip:enabled {
   color: $accent; background: $accent_tone; border-color: $accent_border; font-weight: 600;
 }
-QPushButton#importMedia:hover, QPushButton#applyClip:hover { background: $hover; }
-QPushButton#importMedia:focus, QPushButton#applyClip:focus { border-color: $focus; }
+QPushButton#importMedia:enabled:hover, QPushButton#applyClip:enabled:hover {
+  background: $accent_tone_hover; border-color: $accent;
+}
+QPushButton#importMedia:enabled:pressed, QPushButton#applyClip:enabled:pressed {
+  background: $accent_tone_press; border-color: $accent_border; padding: 6px 8px 4px 8px;
+}
+QPushButton#importMedia:enabled:focus, QPushButton#applyClip:enabled:focus { border-color: $focus; }
 QPushButton[tone="danger"]:enabled { color: $danger; }
-QPushButton[tone="danger"]:hover { background: $danger_tone; }
+QPushButton[tone="danger"]:enabled:hover { background: $danger_tone; border-color: $danger; }
+QPushButton[tone="danger"]:enabled:pressed { background: $danger_press; border-color: $danger; }
+QPushButton[tone="danger"]:enabled:focus { border-color: $focus; }
 QPushButton:disabled, QTabBar::tab:disabled, QComboBox:disabled,
 QLineEdit:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled, QCheckBox:disabled {
   color: $disabled; background: $panel; border-color: $line;
@@ -115,6 +150,10 @@ QSpinBox::up-button, QDoubleSpinBox::up-button {
 QSpinBox::down-button, QDoubleSpinBox::down-button {
   subcontrol-origin: border; subcontrol-position: bottom right; width: 20px; border: 0;
 }
+QSpinBox::up-button:enabled:hover, QDoubleSpinBox::up-button:enabled:hover,
+QSpinBox::down-button:enabled:hover, QDoubleSpinBox::down-button:enabled:hover { background: $hover; }
+QSpinBox::up-button:enabled:pressed, QDoubleSpinBox::up-button:enabled:pressed,
+QSpinBox::down-button:enabled:pressed, QDoubleSpinBox::down-button:enabled:pressed { background: $control_press; }
 QSpinBox::up-arrow, QDoubleSpinBox::up-arrow { image: url("$arrow_up"); width: 11px; height: 11px; }
 QSpinBox::down-arrow, QDoubleSpinBox::down-arrow { image: url("$arrow_down"); width: 11px; height: 11px; }
 QListWidget { border: 1px solid $line; background: $inset; outline: 0; border-radius: 4px; }
@@ -122,22 +161,27 @@ QListWidget:focus { border-color: $focus; }
 QListWidget::item {
   padding: 7px 8px; border-bottom: 1px solid $line; border-left: 2px solid transparent;
 }
-QListWidget::item:hover { background: $raised; }
+QListWidget::item:hover { background: $raised; border-left-color: $hover_edge; }
 QListWidget::item:selected { background: $accent_tone; color: $text; border-left-color: $accent; }
 QTabWidget::pane, QScrollArea, QAbstractScrollArea#timeline { border: 0; }
 QTabBar::tab { padding: 7px 8px; color: $muted; border-bottom: 2px solid $line; }
-QTabBar::tab:hover { color: $text; background: $raised; }
+QTabBar::tab:enabled:hover { color: $text; background: $raised; border-bottom-color: $hover_edge; }
+QTabBar::tab:enabled:pressed { background: $control_press; }
 QTabBar::tab:selected { color: $accent; border-bottom-color: $accent; font-weight: bold; }
 QTabBar::tab:focus { border-bottom-color: $focus; }
 QSlider::groove:horizontal { background: $border; height: 4px; border-radius: 2px; }
 QSlider::handle:horizontal { background: $accent; margin: -5px 0; width: 14px; border-radius: 7px; }
+QSlider::handle:horizontal:enabled:hover { background: $accent_hover; }
+QSlider::handle:horizontal:enabled:pressed { background: $accent_press; }
 QSlider:focus::handle { border: 2px solid $focus; }
 QProgressBar { background: $control; color: $text; border: 1px solid $border; border-radius: 4px; text-align: center; }
 QProgressBar::chunk { background: $progress; }
 QScrollBar:vertical, QScrollBar:horizontal { background: $inset; height: 10px; width: 10px; }
 QScrollBar::handle { background: $pressed; border-radius: 3px; min-height: 20px; min-width: 20px; }
 QScrollBar::handle:hover { background: $muted_mark; }
+QScrollBar::handle:pressed { background: $accent_border; }
 QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
 QSplitter::handle { background: $canvas; }
-QSplitter::handle:hover { background: $border; }
+QSplitter::handle:hover { background: $hover_edge; }
+QSplitter::handle:pressed { background: $accent_border; }
 """).substitute(TOKENS, **ICONS)

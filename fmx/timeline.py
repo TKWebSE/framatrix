@@ -1,9 +1,10 @@
 """A frame-addressed, scrollable timeline with fixed track headers."""
 
 import math
+from itertools import chain
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, QRect, Qt, Signal
+from PySide6.QtCore import QEvent, QPoint, QRect, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen, QPolygon
 from PySide6.QtWidgets import QAbstractScrollArea
 
@@ -34,6 +35,9 @@ class Timeline(QAbstractScrollArea):
         self.zoom = 3.0
         self.snapping = True
         self.drag = None
+        self.hover = None
+        self._hit_key = None
+        self._hit_entries = ()
         self.setMinimumHeight(166)
         self.setMouseTracking(True)
         self.setToolTip(
@@ -50,6 +54,8 @@ class Timeline(QAbstractScrollArea):
     def bounds(self):
         if self.project is None:
             return
+        self._hit_key = None
+        self.set_hover(None)
         area = self.viewport().size()
         for bar, length, window in (
             (
@@ -67,7 +73,28 @@ class Timeline(QAbstractScrollArea):
         self.bounds()
 
     def scrollContentsBy(self, dx, dy):
+        # Existing hover geometry is no longer valid after scrolling.
+        if dx:
+            self._hit_key = None
+        self.set_hover(None, repaint=False)
         self.viewport().update()
+
+    def viewportEvent(self, event):
+        if event.type() == QEvent.Type.Leave and hasattr(self, "hover"):
+            self.set_hover(None)
+        return super().viewportEvent(event)
+
+    def leaveEvent(self, event):
+        # Platform styles can deliver Leave to the scroll area itself as
+        # well as to its viewport.
+        if hasattr(self, "hover"):
+            self.set_hover(None)
+        super().leaveEvent(event)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.EnabledChange and not self.isEnabled() and hasattr(self, "hover"):
+            self.set_hover(None)
 
     def horizontal(self, f):
         return self.left + round(f * self.zoom) - self.horizontalScrollBar().value()
@@ -154,14 +181,22 @@ class Timeline(QAbstractScrollArea):
                 if r.right() < self.left or r.left() > w:
                     continue
                 chosen = (i, j) == (self.lane, self.clip)
-                p.setBrush(QColor(tone))
-                p.setPen(QPen(QColor(T["text"] if chosen else border), 2 if chosen else 1))
+                held = self.drag and self.drag[0] != "seek" and self.drag[1:3] == (i, j)
+                hot = self.hover is not None and self.hover[1:] == (i, j)
+                fill = QColor(tone)
+                if held:
+                    fill = fill.darker(119)
+                elif hot:
+                    fill = fill.lighter(112)
+                p.setBrush(fill)
+                edge = T["text"] if chosen else mark if hot else border
+                p.setPen(QPen(QColor(edge), 2 if chosen or hot else 1))
                 p.drawRoundedRect(r, 4, 4)
                 # Rounded shape and a type-colour marker; the selected outline
                 # and two visible trim grips are not distinguished by hue alone.
                 if r.width() > 7:
                     p.fillRect(r.x() + 3, r.y() + 4, 3, r.height() - 8, QColor(mark))
-                if chosen and r.width() > 27:
+                if (chosen or hot) and r.width() > 27:
                     for x in (r.left() + 8, r.right() - 6):
                         p.fillRect(x, r.center().y() - 5, 1, 10, QColor(T["text"]))
                 name = (
@@ -191,12 +226,10 @@ class Timeline(QAbstractScrollArea):
         p.setClipRect(0, self.top, self.left, max(0, h - self.top))
         for i, track, y in visible:
             mark = T["muted_mark"] if track.muted else TRACK_STYLE[track.kind][0]
+            header_hot = self.hover in (("track", i, -1), ("mute", i, -1))
+            fill = T["row_selected"] if self.lane == i else T["panel"]
             p.fillRect(
-                0,
-                y + 1,
-                self.left,
-                self.row - 1,
-                QColor(T["row_selected"] if self.lane == i else T["panel"]),
+                0, y + 1, self.left, self.row - 1, QColor(fill).lighter(114) if header_hot else QColor(fill)
             )
             if self.lane == i:
                 p.fillRect(0, y + 1, 2, self.row - 2, QColor(T["accent"]))
@@ -204,6 +237,10 @@ class Timeline(QAbstractScrollArea):
             p.setPen(QPen(QColor(mark), 1))
             p.setBrush(Qt.BrushStyle.NoBrush if track.muted else QColor(mark))
             p.drawEllipse(13, y + 14, 10, 10)
+            if self.hover == ("mute", i, -1):
+                p.setPen(QPen(QColor(T["hover_edge"]), 1))
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawEllipse(10, y + 11, 16, 16)
             if track.muted:
                 self.label(p, QRect(self.left - 36, y, 31, self.row), "OFF", T["muted"], True)
             self.label(
@@ -271,7 +308,91 @@ class Timeline(QAbstractScrollArea):
             return
         super().keyPressEvent(event)
 
+    def clip_at(self, lane, x, y, modifiers):
+        """Hit-test the same pixel edges for hover and editing; no image decoding.
+
+        Reject the lane's vertical gutter once, then scan integer clip positions.
+        This avoids constructing thousands of temporary QRect objects as the
+        cursor crosses a densely edited track.
+        """
+        if self.project is None or not 0 <= lane < len(self.project.tracks):
+            return None
+        top = self.vertical(lane) + 4
+        if not top <= y < top + self.row - 8 or x < self.left:
+            return None
+        clips = self.project.tracks[lane].clips
+        scroll = self.horizontalScrollBar().value()
+        viewport_width = self.viewport().width()
+        key = (lane, self.zoom, scroll, viewport_width)
+        # Cache the single hovered lane's visible integer rectangles. A
+        # 10,000-clip lane is scanned once on view/geometry change, not on
+        # every point traversed within the visible editor surface.
+        if self._hit_key != key or x >= viewport_width:
+            origin = self.left - scroll
+            visible = []
+            outside = x >= viewport_width
+            for j, c in enumerate(clips):
+                left = origin + round(c.start * self.zoom)
+                width = max(3, round(c.length * self.zoom) - 1)
+                if outside or (left + width > self.left and left < viewport_width):
+                    visible.append((j, left, width))
+            entries = tuple(visible)
+            if not outside:
+                self._hit_key, self._hit_entries = key, entries
+        else:
+            entries = self._hit_entries
+        order = reversed(entries)
+        if (
+            modifiers & Qt.KeyboardModifier.ShiftModifier
+            and lane == self.lane
+            and 0 <= self.clip < len(clips)
+        ):
+            order = chain(
+                (entry for entry in reversed(entries) if entry[0] < self.clip),
+                (entry for entry in reversed(entries) if entry[0] >= self.clip),
+            )
+        for j, left, width in order:
+            if left <= x < left + width:
+                edge = min(6, width // 4)
+                mode = "left" if x - left < edge else "right" if left + width - 1 - x < edge else "move"
+                return mode, j
+        return None
+
+    def hover_at(self, x, y, modifiers):
+        if self.project is None or not self.isEnabled():
+            return None
+        lane = self.lane_at(y)
+        if y >= self.top and 0 <= lane < len(self.project.tracks):
+            if x < self.left:
+                return ("mute" if x < 31 else "track", lane, -1)
+            hit = self.clip_at(lane, x, y, modifiers)
+            if hit:
+                mode, j = hit
+                return mode, lane, j
+        return ("seek", -1, -1) if x >= self.left else None
+
+    def set_hover(self, target, repaint=True):
+        previous, self.hover = self.hover, target
+        mode = self.drag[0] if self.drag else target[0] if target else None
+        cursor = {
+            "left": Qt.CursorShape.SizeHorCursor,
+            "right": Qt.CursorShape.SizeHorCursor,
+            "move": Qt.CursorShape.ClosedHandCursor if self.drag else Qt.CursorShape.OpenHandCursor,
+            "mute": Qt.CursorShape.PointingHandCursor,
+            "track": Qt.CursorShape.PointingHandCursor,
+            "seek": Qt.CursorShape.CrossCursor,
+        }.get(mode, Qt.CursorShape.ArrowCursor)
+        if self.viewport().cursor().shape() != cursor:
+            self.viewport().setCursor(cursor)
+        # A repeated mouse-move within the same clip/header/handle does not
+        # repaint the timeline, and seeking has no passive overlay to repaint.
+        if repaint and previous != target:
+            if any(value and value[0] != "seek" for value in (previous, target)):
+                self.viewport().update()
+
     def mousePressEvent(self, e):
+        if self.project is None:
+            return
         x, y = e.position().toPoint().toTuple()
         lane = self.lane_at(y)
         if y >= self.top and 0 <= lane < len(self.project.tracks):
@@ -279,33 +400,27 @@ class Timeline(QAbstractScrollArea):
                 self.selected.emit(lane, -1)
                 if x < 31:
                     self.toggle.emit(lane)
+                self.set_hover(self.hover_at(x, y, e.modifiers()))
                 return
-            clips = self.project.tracks[lane].clips
-            order = list(reversed(range(len(clips))))
-            if (
-                e.modifiers() & Qt.KeyboardModifier.ShiftModifier
-                and lane == self.lane
-                and self.clip in order
-            ):
-                pivot = order.index(self.clip) + 1
-                order = order[pivot:] + order[:pivot]
-            for i in order:
-                c = clips[i]
-                r = self.rect(lane, c)
-                if r.contains(x, y):
-                    self.selected.emit(lane, i)
-                    edge = min(6, r.width() // 4)
-                    mode = "left" if x - r.left() < edge else "right" if r.right() - x < edge else "move"
-                    self.drag = (mode, lane, i, x, lane, c.end if mode == "right" else c.start)
-                    return
+            hit = self.clip_at(lane, x, y, e.modifiers())
+            if hit:
+                mode, j = hit
+                c = self.project.tracks[lane].clips[j]
+                self.selected.emit(lane, j)
+                self.drag = (mode, lane, j, x, lane, c.end if mode == "right" else c.start)
+                self.set_hover((mode, lane, j))
+                self.viewport().update()
+                return
             self.selected.emit(lane, -1)
         if x >= self.left:
             self.drag = ("seek",)
+            self.set_hover(("seek", -1, -1))
             self.seek.emit(self.at(x))
 
     def mouseMoveEvent(self, e):
         x, y = e.position().toPoint().toTuple()
         if not self.drag:
+            self.set_hover(self.hover_at(x, y, e.modifiers()))
             return
         if self.drag[0] == "seek":
             self.seek.emit(self.at(x))
@@ -334,4 +449,7 @@ class Timeline(QAbstractScrollArea):
             mode, lane, j, origin, other, pos = drag
             if abs(e.position().x() - origin) >= 2 or other != lane:
                 self.edited.emit(lane, j, other, pos, mode)
+        x, y = e.position().toPoint().toTuple()
+        target = self.hover_at(x, y, e.modifiers()) if self.viewport().rect().contains(x, y) else None
+        self.set_hover(target)
         self.viewport().update()

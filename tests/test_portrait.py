@@ -22,7 +22,7 @@ from fmx.portrait import (
     picture,
 )
 from fmx.render import frame, render
-from fmx.storage import load, project_bytes, save
+from fmx.storage import NEWEST, load, project_bytes, save
 from tests.media import rgb_frames
 
 COLOURS = ("red", "lime", "blue", "yellow")
@@ -202,7 +202,7 @@ def test_file_round_trip_and_version(tmp_path, faces, speech):
     old = tmp_path / "古い版.fmx"
     old.write_text(json.dumps(record, ensure_ascii=False), "utf-8")
     assert load(old) == p  # Older numbers are read; only the writer picks the number.
-    record["version"] = 6
+    record["version"] = NEWEST + 1
     newer = tmp_path / "新しい版.fmx"
     newer.write_text(json.dumps(record, ensure_ascii=False), "utf-8")
     with pytest.raises(ValueError, match="新しい版"):

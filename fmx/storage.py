@@ -33,6 +33,11 @@ MEDIA = {
     ".aac",
 }
 MAX_BYTES = 16 * 1024 * 1024
+# Format 1 is the original schema. Format 2 adds attribution, verified-image digests and
+# the promotion template. Files that use none of them are still written as format 1, so
+# older builds keep opening them and the saved bytes stay identical.
+FORMAT = 2
+NEWER = "新しい版の FRAMATRIX で保存されたファイルです。アプリを更新してから開いてください"
 
 
 def check_path(value):
@@ -261,9 +266,29 @@ def project_bytes(project):
             del obj["image_digest"]
         if asset.credit == Credit():
             del obj["credit"]
+    record["version"] = format_version(record)
     data = json.dumps(record, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
     require(len(data) <= MAX_BYTES, "プロジェクトが大きすぎます")
     return data
+
+
+def format_version(record):
+    """The oldest format that can hold this record (after the optional keys were dropped)."""
+    added = any(key in record for key in ("promotion", "font_credit")) or any(
+        key in obj for obj in record["assets"] for key in ("image_digest", "credit")
+    )
+    return 2 if added else 1
+
+
+def _check_format(raw):
+    """Read the format first, so a file from a newer build gets a message the user can act on."""
+    require(type(raw) is dict and type(raw.get("version")) is int, "プロジェクトのデータが不正です")
+    version = raw["version"]
+    require(version <= FORMAT, NEWER)
+    require(version >= 1, "未対応のプロジェクトバージョンです")
+    # Format 1 files written between #40 and this change may already hold the optional
+    # keys; they open as before. In memory every project is the current model.
+    raw["version"] = 1
 
 
 def save(project, path, overwrite=False):
@@ -308,6 +333,7 @@ def load(path):
     require(len(data) <= MAX_BYTES, "プロジェクトが大きすぎます")
     try:
         raw = json.loads(data.decode("utf-8"), object_pairs_hook=_unique)
+        _check_format(raw)
         p = _record(
             Project,
             raw,

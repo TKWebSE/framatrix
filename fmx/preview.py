@@ -9,6 +9,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from . import media, render, storage
+from . import portrait as portraits
 from .model import require, validate
 
 
@@ -19,7 +20,14 @@ def _file_identity(path):
 
 def source_identity(p):
     """Validate paths and capture all used media revisions, including audio."""
-    used = {c.asset for t in p.tracks if not t.muted for c in t.clips if c.asset is not None}
+    used = {
+        i
+        for t in p.tracks
+        if not t.muted
+        for c in t.clips
+        if c.asset is not None
+        for i in portraits.pictures(c)
+    }
     return tuple((i, p.assets[i].path, _file_identity(p.assets[i].path)) for i in sorted(used))
 
 
@@ -35,6 +43,18 @@ def _key(p, w, start, end, identities):
                     continue
                 revision = identities[c.asset] if asset else None
                 layers.append((c, asset, revision))
+                if c.portrait is not None:
+                    # Variant pictures, and the narration that moves the mouth in this segment.
+                    layers.append([(i, identities[i]) for i in portraits.variants(c.portrait)])
+                    if portraits.lip_syncs(c.portrait):
+                        margin = portraits.BLOCK + portraits.NEIGHBOURS
+                        layers.append(
+                            [
+                                (v, identities[v.asset])
+                                for v in portraits.voices(p, c.portrait)
+                                if v.start < end + margin and v.end > start - margin
+                            ]
+                        )
     value = repr((p.width, p.height, p.fps, p.background, w, start, end, layers))
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 

@@ -6,7 +6,9 @@ from bisect import bisect_right
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 
+from . import portrait as portraits
 from .fonts import KEYS as FONT_KEYS
+from .portrait import Portrait
 
 
 @dataclass(frozen=True)
@@ -83,6 +85,8 @@ class Clip:
     out_max: float = 1.0
     transition_gain: float = 0.0
     transition_max: float = 1.0
+    # Talking character picture (立ち絵), version 4 of the file format. None for every other clip.
+    portrait: Portrait | None = None
 
     @property
     def end(self):
@@ -314,6 +318,8 @@ def validate(p):
                 number(k.y, -16384, 16384, name="位置 Y")
                 number(k.scale, 0.01, 10, name="拡大率")
                 number(k.opacity, 0, 1, name="不透明度")
+            if c.portrait is not None:
+                portraits.check(p, track, c, number, require, string)
         # A dissolve overlays a preceding shot, without consuming hidden source handles.
         for i, c in enumerate(track.clips):
             if c.transition:
@@ -362,7 +368,12 @@ def trim(c, left, right, fps):
             times.add(left + length - 1)
         keys = [replace(pose(c, t), frame=t - left) for t in sorted(times)]
     result = replace(
-        c, start=c.start + left, length=length, keys=keys, offset=c.offset + left * c.speed / fps
+        c,
+        start=c.start + left,
+        length=length,
+        keys=keys,
+        offset=c.offset + left * c.speed / fps,
+        portrait=portraits.shift(c.portrait, left, length),
     )
     for side, cut in (("in", left), ("out", right), ("transition", left)):
         name = side if side == "transition" else "fade_" + side
@@ -398,6 +409,7 @@ def retime(p, fps):
                 key.frame = min(length - 1, round(key.frame * ratio))
                 mapped[key.frame] = key
             c.keys = list(mapped.values())
+            portraits.retime(c.portrait, ratio)
     p.fps = fps
 
 

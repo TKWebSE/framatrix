@@ -14,6 +14,7 @@ from pathlib import Path, PureWindowsPath
 from tempfile import mkdtemp
 
 from .model import Asset, Clip, Credit, Key, Project, Promotion, Track, require, validate
+from .portrait import Motion, Portrait
 
 MEDIA = {
     ".png",
@@ -38,7 +39,8 @@ MAX_BYTES = 16 * 1024 * 1024
 # Version 1 is the original schema. Version 2 adds credits, the promotion and image digests.
 # Version 3 adds caption styles: font, outline colour, shadow, glow and band colour.
 # Version 4 adds the kind of transition (wipe, slide, zoom and so on) beside the dissolve.
-NEWEST = 4
+# Version 5 adds talking character pictures (立ち絵): variants, lip sync, blinks and motions.
+NEWEST = 5
 CAPTION_STYLE = {
     name: Clip.__dataclass_fields__[name].default
     for name in ("font", "outline_color", "shadow", "shadow_color", "glow", "glow_color", "box_color")
@@ -452,6 +454,11 @@ def _styled(project):
     )
 
 
+def _animated(project):
+    """True if any clip is a talking character picture, which the version 4 schema does not have."""
+    return any(c.portrait is not None for t in project.tracks for c in t.clips)
+
+
 def _transitioned(project):
     """True if any clip uses a transition that the version 3 schema does not have."""
     return any(
@@ -466,7 +473,9 @@ def project_bytes(project):
     validate(project)
     record = asdict(project)
     # Only the file carries the newer number. In memory every project has version 1.
-    if _transitioned(project):
+    if _animated(project):
+        record["version"] = 5
+    elif _transitioned(project):
         record["version"] = 4
     elif _styled(project):
         record["version"] = 3
@@ -478,6 +487,8 @@ def project_bytes(project):
             for name, default in OPTIONAL.items():
                 if clip[name] == default:
                     del clip[name]
+            if clip["portrait"] is None:
+                del clip["portrait"]
     if project.promotion is None:
         del record["promotion"]
     # Keep files without attribution byte-compatible with the original schema.
@@ -513,6 +524,9 @@ def _record(cls, item, **children):
     if type(item) is dict and cls is Clip:
         for name, default in OPTIONAL.items():
             item.setdefault(name, default)
+        pt = item.setdefault("portrait", None)
+        if pt is not None:
+            item["portrait"] = _record(Portrait, pt, motions=lambda m: _record(Motion, m))
     if type(item) is dict and cls is Project:
         promo = item.get("promotion")
         item["promotion"] = _record(Promotion, promo) if promo is not None else None

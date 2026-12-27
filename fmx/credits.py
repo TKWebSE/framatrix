@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 
 from .controls import button, label, row
 from .model import Credit, validate_credit
+from .portrait import variants
 
 AMAZON = ("amazon.co.jp", "amazon.com", "amzn.to", "amzn.asia", "a.co")
 AMAZON_NAME = "【公開者名未入力・公開前に差し替え】"
@@ -36,21 +37,24 @@ def used(project):
             continue
         for clip in track.clips:
             index = clip.asset
-            if index in seen:
-                continue
             visible = any(k.opacity > 0 for k in clip.keys) if clip.keys else clip.opacity > 0
-            if index is None:
-                if not visible or not clip.text.strip():
+            # A talking character also shows its mouth and eye variants.
+            shown = [index] + (variants(clip.portrait) if clip.portrait is not None else [])
+            for index in shown:
+                if index in seen:
                     continue
-                entry = "字幕フォント", project.font_credit
-            else:
-                asset = project.assets[index]
-                audible = asset.audio and not clip.muted and clip.volume > 0
-                if not (audible or (asset.kind != "audio" and visible)):
-                    continue
-                entry = f"素材 {index + 1}  {Path(asset.path).name}", asset.credit
-            seen.add(index)
-            yield entry
+                if index is None:
+                    if not visible or not clip.text.strip():
+                        continue
+                    entry = "字幕フォント", project.font_credit
+                else:
+                    asset = project.assets[index]
+                    audible = asset.audio and not clip.muted and clip.volume > 0
+                    if not (audible or (asset.kind != "audio" and visible)):
+                        continue
+                    entry = f"素材 {index + 1}  {Path(asset.path).name}", asset.credit
+                seen.add(index)
+                yield entry
 
 
 def report(project):

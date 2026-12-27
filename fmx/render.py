@@ -1,5 +1,6 @@
 """One compositor for still frames, playback proxies and MP4 export."""
 
+import math
 import re
 import subprocess
 import tempfile
@@ -16,6 +17,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFontMetricsF, QImage, QPainter, QPainterPath, QPen
 
 from . import fonts, media, storage
+from . import portrait as portraits
 from .model import number, pose, require, validate
 
 
@@ -246,6 +248,7 @@ def _paint(q, p, c, n, image):
     opacity = k.opacity * gain(c, n, transition=kind == "dissolve")
     scale = k.scale
     dx = dy = 0.0
+    move = portraits.movement(c.portrait, n, p.height)
     q.save()
     try:
         if kind in DIPS:
@@ -272,10 +275,15 @@ def _paint(q, p, c, n, image):
             circle = QPainterPath()
             circle.addEllipse(QPointF(p.width / 2, p.height / 2), radius, radius)
             q.setClipPath(circle)
+        if move.side and image is not None:
+            # Far enough that even a rotated picture is fully outside the frame.
+            factor = (max if c.cover else min)(p.width / image.width(), p.height / image.height())
+            reach = math.hypot(image.width(), image.height()) * factor * scale * move.grow / 2
+            dx += portraits.offstage(move.side, k.x + dx, reach, p.width)
         q.save()
-        q.translate(p.width / 2 + k.x + dx, p.height / 2 + k.y + dy)
-        q.rotate(c.rotation)
-        q.scale(scale, scale)
+        q.translate(p.width / 2 + k.x + dx, p.height / 2 + k.y + dy - move.lift)
+        q.rotate(c.rotation + move.turn)
+        q.scale(scale * move.grow, scale * move.grow)
         q.setOpacity(opacity)
         if image is None:
             _caption(q, c)
@@ -301,6 +309,107 @@ def dimensions(p, width):
     return width, max(2, round(width * p.height / p.width / 2) * 2)
 
 
+def _pcm(path, start, seconds, cancel):
+    """Mono float samples of one narration block, for mouth movement only."""
+    reader = Process(
+        [
+            "-v",
+            "error",
+            "-threads",
+            "1",
+            "-ss",
+            f"{start:.9f}",
+            "-t",
+            f"{seconds:.9f}",
+            *media.input_args(path),
+            "-map",
+            "0:a:0",
+            "-vn",
+            "-sn",
+            "-dn",
+            "-ac",
+            "1",
+            "-ar",
+            str(portraits.SAMPLE_RATE),
+            "-f",
+            "f32le",
+            "pipe:1",
+        ],
+        cancel,
+    )
+    try:
+        limit = (math.ceil(seconds * portraits.SAMPLE_RATE) + portraits.SAMPLE_RATE) * 4
+        data = reader.proc.stdout.read(limit)
+        result = reader.proc.wait()
+        _check(cancel)
+        require(result == 0, "ナレーションの音量を読めませんでした " + reader.detail()[-400:])
+    finally:
+        reader.close()
+    return portraits.samples_from(data)
+
+
+class _Lips:
+    """Mouth states of talking characters, worked out per block of timeline frames."""
+
+    frames = 64
+
+    def __init__(self, p, cancel):
+        self.p, self.cancel = p, cancel
+        self.states = {}
+        self.audio = OrderedDict()
+
+    def open(self, c, index):
+        if not portraits.lip_syncs(c.portrait):
+            return False
+        block = index // self.frames
+        key = id(c), block
+        if key not in self.states:
+            if len(self.states) > 4096:
+                self.states.clear()
+            start = block * self.frames
+            self.states[key] = portraits.mouths(
+                self.p,
+                c.portrait,
+                start,
+                start + self.frames,
+                self.decode,
+                lambda voice, n: voice.volume * gain(voice, n),
+            )
+        return self.states[key][index - block * self.frames]
+
+    def decode(self, asset, start, seconds):
+        key = asset.path, round(start * 1e9), round(seconds * 1e9)
+        samples = self.audio.get(key)
+        if samples is None:
+            samples = self.audio[key] = _pcm(asset.path, start, seconds, self.cancel)
+            while len(self.audio) > 64:
+                self.audio.popitem(last=False)
+        else:
+            self.audio.move_to_end(key)
+        return samples
+
+
+def _lip_assets(p, index):
+    """Narration read by talking characters shown at a paused frame (all of it for export)."""
+    found = set()
+    for t in p.tracks:
+        if t.muted:
+            continue
+        for c in t.clips:
+            if c.portrait is None or not portraits.lip_syncs(c.portrait):
+                continue
+            if index is not None and not c.start <= index < c.end:
+                continue
+            lo = 0 if index is None else index - portraits.BLOCK - portraits.NEIGHBOURS - _Lips.frames
+            hi = (
+                p.duration
+                if index is None
+                else index + portraits.BLOCK + portraits.NEIGHBOURS + _Lips.frames
+            )
+            found |= {v.asset for v in portraits.voices(p, c.portrait) if v.start < hi and v.end > lo}
+    return found
+
+
 @contextmanager
 def compositor(p, width=None, cancel=None):
     w, h = dimensions(p, width)
@@ -312,17 +421,24 @@ def compositor(p, width=None, cancel=None):
         if c.asset is None or p.assets[c.asset].kind != "audio"
     ]
     decoders = {}
+    talk = _Lips(p, cancel)
+
+    def shown(c, index):
+        if c.portrait is None:
+            return c.asset
+        return portraits.picture(c, talk.open(c, index), portraits.blinking(c.portrait, index, p.fps))
 
     def draw(index):
         _check(cancel)
         active = [c for c in layers if c.start <= index < c.end]
-        sources = {id(c) for c in active if c.asset is not None}
+        # A character keeps its variants open while it is on screen, so lip sync and blinks
+        # do not restart a decoder every few frames. Variants are still images, read once.
+        sources = {(id(c), i) for c in active if c.asset is not None for i in portraits.pictures(c)}
         for key in decoders.keys() - sources:
             decoders.pop(key).close()
-        area = sum(
-            p.assets[c.asset].width * p.assets[c.asset].height for c in active if c.asset is not None
-        )
-        require(len(sources) <= 16 and area <= 48_000_000, "同時に重なる映像が多すぎます")
+        chosen = {id(c): shown(c, index) for c in active if c.asset is not None}
+        area = sum(p.assets[i].width * p.assets[i].height for i in chosen.values())
+        require(len(chosen) <= 16 and area <= 48_000_000, "同時に重なる映像が多すぎます")
         canvas = QImage(w, h, QImage.Format.Format_RGB32)
         canvas.fill(QColor(p.background))
         q = QPainter(canvas)
@@ -333,9 +449,10 @@ def compositor(p, width=None, cancel=None):
                 n = index - c.start
                 image = None
                 if c.asset is not None:
-                    if id(c) not in decoders:
-                        decoders[id(c)] = Source(p.assets[c.asset], c, p.fps, n, cancel)
-                    image = decoders[id(c)].next_image()
+                    key = id(c), chosen[id(c)]
+                    if key not in decoders:
+                        decoders[key] = Source(p.assets[key[1]], c, p.fps, n, cancel)
+                    image = decoders[key].next_image()
                 _paint(q, p, c, n, image)
         finally:
             q.end()
@@ -377,12 +494,13 @@ def _probe(path, cached):
 def _refresh(p, cancel, index=None, scratch=None):
     # A still frame (index given) may reuse probes. Export (index None) always probes again.
     used = {
-        c.asset
+        i
         for t in p.tracks
         if not t.muted
         for c in t.clips
         if c.asset is not None and (index is None or c.start <= index < c.end)
-    }
+        for i in portraits.pictures(c)
+    } | _lip_assets(p, index)
     missing = []
     for i in sorted(used):
         _check(cancel)
@@ -450,21 +568,27 @@ def _still_identity(p, index):
             continue
         for slot, c in enumerate(t.clips):
             if c.asset is not None and c.start <= index < c.end:
-                asset = p.assets[c.asset]
-                info = media.source(asset.path).stat()
-                signature.append(
-                    (
-                        lane,
-                        slot,
-                        asset.path,
-                        info.st_dev,
-                        info.st_ino,
-                        info.st_size,
-                        info.st_mtime_ns,
-                        info.st_ctime_ns,
-                    )
-                )
+                for i in portraits.pictures(c):
+                    signature.append(_identity_of(p, lane, slot, i))
+    # Narration that moves a character's mouth on this frame.
+    for i in sorted(_lip_assets(p, index)):
+        signature.append(_identity_of(p, -1, -1, i))
     return tuple(signature)
+
+
+def _identity_of(p, lane, slot, i):
+    asset = p.assets[i]
+    info = media.source(asset.path).stat()
+    return (
+        lane,
+        slot,
+        asset.path,
+        info.st_dev,
+        info.st_ino,
+        info.st_size,
+        info.st_mtime_ns,
+        info.st_ctime_ns,
+    )
 
 
 class StillRenderer:

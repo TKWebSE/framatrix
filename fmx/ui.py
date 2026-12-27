@@ -35,6 +35,8 @@ from .controls import Inspector, Screen, button, combo, label, row, spin
 from .manga_dialog import MangaDialog
 from .model import KINDS, TITLES, Clip, History, Project, Track, require, resize, retime, split, trim
 from .modes import ModeDialog, mode_name, over_short_limit
+from .portrait import drop_asset
+from .portrait_panel import PortraitPanel
 from .preview import ProxyCache, source_identity
 from .scene_dialog import SceneDialog
 from .srt_dialog import SrtDialog
@@ -196,6 +198,13 @@ class MainWindow(QMainWindow):
         self.inspector = Inspector()
         self.inspector.apply.connect(self.apply_clip)
         self.inspector.seek.connect(self.seek)
+        self.portraits = PortraitPanel()
+        self.portraits.apply.connect(self.apply_portrait)
+        self.inspector.tabs.addTab(self.portraits, "立ち絵")
+        # The portrait page has its own apply button; the shared one would apply other pages.
+        self.inspector.tabs.currentChanged.connect(
+            lambda i: self.inspector.commit.setVisible(self.inspector.tabs.widget(i) is not self.portraits)
+        )
         self.top.addWidget(panel(self.inspector))
         self.top.setSizes([270, 760, 300])
         # When the window narrows, the preview gives up width first and the side
@@ -673,6 +682,7 @@ class MainWindow(QMainWindow):
 
         def remove(p):
             p.assets.pop(idx)
+            drop_asset(p, idx)
             for track in p.tracks:
                 track.clips = [c for c in track.clips if c.asset != idx]
                 for c in track.clips:
@@ -770,6 +780,8 @@ class MainWindow(QMainWindow):
         self.lane, self.index = lane, index
         self.timeline.sync(self.project, lane, index)
         self.inspector.show_clip(self.current, self.frame, switch=switch)
+        track = self.project.tracks[lane] if self.current else None
+        self.portraits.show_clip(self.project, track, self.current)
         if self.current:
             self.message(
                 f"選択中    {self.current.start} – {self.current.end} f     "
@@ -836,6 +848,19 @@ class MainWindow(QMainWindow):
         def operation(p):
             clips = p.tracks[self.lane].clips
             clips[self.index] = self.inspector.read(clips[self.index], self.frame, action)
+
+        self.edit(operation)
+
+    def apply_portrait(self, action):
+        if not self.current:
+            return self.message("立ち絵にする画像クリップを選択してください")
+        try:
+            value = self.portraits.read(self.current, self.frame, action)
+        except ValueError as error:
+            return self.warn(error)
+
+        def operation(p):
+            p.tracks[self.lane].clips[self.index] = value
 
         self.edit(operation)
 

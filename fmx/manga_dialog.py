@@ -1,6 +1,6 @@
 """Manual, local manga template. Only the selected narration goes to VOICEVOX."""
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QImageReader, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import storage, voicevox
+from . import storage, voice_art, voicevox
 from .controls import button, combo, label, row, spin
 from .manga import DEFAULT_LINES, Draft, ImageChanged, build, image_digest
 from .model import check_public_url, require
@@ -203,6 +203,9 @@ class MangaDialog(QDialog):
         self.styles = combo([], "mangaStyle")
         self.styles.setPlaceholderText("VOICEVOX の話者 / スタイル")
         self.styles.setMinimumContentsLength(12)
+        self.styles.setIconSize(QSize(36, 36))
+        self.styles.setMinimumHeight(44)
+        self.styles.setMaxVisibleItems(8)
         self.styles.setSizeAdjustPolicy(self.styles.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.speed = spin("mangaSpeed", 0.8, 1.2, 0.05, 2)
         self.speed.setValue(1.0)
@@ -345,7 +348,7 @@ class MangaDialog(QDialog):
 
     def fetch(self):
         self.styles.clear()
-        self.run(FETCH, lambda stop, report: self.engine.speakers())
+        self.run(FETCH, lambda stop, report: voice_art.catalog(self.engine))
 
     def create(self):
         draft = self.draft()
@@ -375,8 +378,7 @@ class MangaDialog(QDialog):
         elif job.kind == PREVIEW:
             self.set_previews(job.result)
         elif job.kind == FETCH:
-            for who, style, key in job.result:
-                self.styles.addItem(f"{who}  /  {style}", (who, key))
+            voice_art.populate(self.styles, job.result)
             self.styles.setCurrentIndex(0)
             self.update_controls()
         else:

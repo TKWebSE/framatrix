@@ -1,0 +1,122 @@
+"""Safety and graceful fallback of optional local speaker images."""
+
+import base64
+import struct
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from threading import Thread
+
+import pytest
+
+from fmx import voice_art, voicevox
+from tests.test_voicevox_ui import dummy_png
+
+
+def test_png_limits_and_fallback():
+    valid = dummy_png((8, 30, 50), 32, 64)
+    assert voice_art.image(valid, 48).size().height() == 48
+    over = bytearray(base64.b64decode(valid))
+    struct.pack_into(">II", over, 16, 100000, 100000)
+    for bad in (
+        None,
+        "https://example.invalid",
+        "data:image/png;base64," + valid,
+        base64.b64encode(b"<svg/>").decode(),
+        valid[:-5],
+        base64.b64encode(over).decode(),
+        "A" * (voice_art.PNG_LIMIT * 2),
+    ):
+        assert voice_art.image(bad, 96) is None
+    assert (
+        voice_art.images(
+            {
+                "portrait": valid,
+                "style_infos": [
+                    {"id": 1, "icon": valid},
+                    {"id": 1, "icon": valid},
+                    {"id": True, "icon": valid},
+                    {"id": 99, "icon": valid},
+                ],
+            },
+            {1, 2},
+        )[2][0]
+        is not None
+    )
+    assert voice_art.images({"style_infos": [{"id": 1, "icon": valid}, {"id": 1, "icon": valid}]}, {1})[
+        1
+    ] == (None, None)
+
+
+def test_uuid_only():
+    assert (
+        voice_art.speaker_uuid("51a95de5-0334-4c4a-97b8-b7515abb723c")
+        == "51a95de5-0334-4c4a-97b8-b7515abb723c"
+    )
+    for value in (
+        None,
+        "http://example.com",
+        "../speakers",
+        "x",
+        "a" * 36,
+        "51a95de5-0334-4c4a-97b8-b7515abb723c&host=x",
+    ):
+        assert voice_art.speaker_uuid(value) is None
+
+
+@pytest.mark.parametrize("mode", ["redirect", "oversize", "malformed", "timeout"])
+def test_art_network_failure_does_not_disable_voice(monkeypatch, mode):
+    import json
+    import time
+
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(self.path)
+            if self.path == "/speakers":
+                payload = json.dumps(
+                    [
+                        {
+                            "name": "Test",
+                            "speaker_uuid": "51a95de5-0334-4c4a-97b8-b7515abb723c",
+                            "styles": [{"name": "Mode", "id": 0}],
+                        }
+                    ]
+                ).encode()
+            else:
+                payload = b"not JSON"
+                if mode == "timeout":
+                    time.sleep(0.3)
+            try:
+                self.send_response(302 if mode == "redirect" and self.path != "/speakers" else 200)
+                self.send_header("Content-Type", "application/json")
+                if self.path != "/speakers":
+                    self.send_header("Location", "https://example.invalid/unsafe")
+                self.send_header(
+                    "Content-Length",
+                    str(voice_art.ART_RESPONSE + 1)
+                    if mode == "oversize" and self.path != "/speakers"
+                    else str(len(payload)),
+                )
+                self.end_headers()
+                self.wfile.write(payload)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+        def log_message(self, *args):
+            pass
+
+    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        monkeypatch.setattr(voicevox, "PORT", server.server_port)
+        monkeypatch.setattr(voice_art, "ART_REQUEST_SECONDS", 0.1 if mode == "timeout" else 2)
+        monkeypatch.setenv("HTTP_PROXY", "https://example.invalid")
+        thread = Thread(target=server.serve_forever, args=(0.01,))
+        thread.start()
+        try:
+            result = voice_art.catalog(voicevox.Engine())
+            assert [(c.name, c.style, c.key, c.icon, c.portrait) for c in result] == [
+                ("Test", "Mode", 0, None, None)
+            ]
+            assert len(seen) == 2 and seen[1].startswith("/speaker_info?")
+        finally:
+            server.shutdown()
+            thread.join()

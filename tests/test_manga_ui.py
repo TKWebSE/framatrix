@@ -15,6 +15,7 @@ from PySide6.QtWidgets import QFileDialog, QMessageBox, QPlainTextEdit
 
 from fmx import credits, storage
 from tests.test_ui import choose, click, settle, wait_until
+from tests.test_voicevox_ui import TEST_UUID
 
 pytest_plugins = ["tests.test_ui", "tests.test_voicevox_ui"]
 
@@ -74,8 +75,12 @@ def load_voice(d, engine):
     assert d.styles.count() == 2, d.status.text()
     QTest.keyClick(d.styles, Qt.Key.Key_End)
     assert "小声" in d.styles.currentText()
+    assert d.styles.itemIcon(1).pixmap(36).toImage().pixelColor(18, 18).green() == 200
     d.speed.setValue(1.1)
-    assert engine.calls == [("GET", "/speakers", {}, b"")]
+    assert engine.calls == [
+        ("GET", "/speakers", {}, b""),
+        ("GET", "/speaker_info", {"speaker_uuid": [TEST_UUID], "resource_format": ["base64"]}, b""),
+    ]
 
 
 def generate(w, d):
@@ -180,7 +185,7 @@ def test_narrated_scenes_credits_and_reopen(window, manga, engine, output, still
     click(window, "openProject")
     assert window.project == edited
     assert credits.report(window.project) == credits.report(before)
-    assert len(engine.calls) == 11
+    assert len(engine.calls) == 12
 
 
 def test_silent_requires_images_and_permission(window, manga, engine, output, still, monkeypatch):
@@ -239,7 +244,10 @@ def test_image_changed_after_preview_requires_reselection(
     assert not d.confirmed.isChecked() and not d.generate.isEnabled() and not d.images
     assert not list(output.iterdir())
     if not during_synthesis:
-        assert engine.calls == [("GET", "/speakers", {}, b"")]
+        assert engine.calls == [
+            ("GET", "/speakers", {}, b""),
+            ("GET", "/speaker_info", {"speaker_uuid": [TEST_UUID], "resource_format": ["base64"]}, b""),
+        ]
 
 
 def test_refuse_to_discard_current_edit(window, engine, output, still, monkeypatch):

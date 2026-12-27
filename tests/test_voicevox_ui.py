@@ -1,9 +1,12 @@
 """Drive the editor against a private loopback VOICEVOX test double."""
 
+import base64
 import io
 import json
 import random
+import struct
 import wave
+import zlib
 from array import array
 from contextlib import contextmanager
 from copy import deepcopy
@@ -41,6 +44,30 @@ def signal_wav():
     return data.getvalue()
 
 
+TEST_UUID = "51a95de5-0334-4c4a-97b8-b7515abb723c"
+
+
+def dummy_png(color, width=32, height=32):
+    """Self-created colored PNG, no real character artwork."""
+
+    def chunk(kind, value):
+        return struct.pack(">I", len(value)) + kind + value + struct.pack(">I", zlib.crc32(kind + value))
+
+    raw = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+    raw += chunk(b"IDAT", zlib.compress((b"\0" + bytes(color) * width) * height))
+    return base64.b64encode(raw + chunk(b"IEND", b"")).decode("ascii")
+
+
+def art_fixture():
+    return {
+        "portrait": dummy_png((20, 100, 200), 32, 48),
+        "style_infos": [
+            {"id": 13, "icon": dummy_png((200, 30, 30))},
+            {"id": 42, "icon": dummy_png((30, 200, 30)), "portrait": dummy_png((200, 100, 20), 32, 48)},
+        ],
+    }
+
+
 @pytest.fixture
 def engine(monkeypatch):
     class Handler(BaseHTTPRequestHandler):
@@ -57,7 +84,7 @@ def engine(monkeypatch):
                     [
                         {
                             "name": "テスト話者",
-                            "speaker_uuid": "51a95de5-0334-4c4a-97b8-b7515abb723c",
+                            "speaker_uuid": TEST_UUID,
                             "styles": [
                                 {"name": "標準", "id": 13, "type": "talk"},
                                 {"name": "小声", "id": 42, "type": "talk"},
@@ -65,6 +92,10 @@ def engine(monkeypatch):
                         }
                     ]
                 ).encode()
+            elif self.command == "GET" and url.path == "/speaker_info":
+                if server.art is None:
+                    return self.send_error(404)
+                data = json.dumps(server.art).encode()
             elif self.command == "POST" and url.path == "/audio_query":
                 data = json.dumps(
                     {
@@ -117,6 +148,7 @@ def engine(monkeypatch):
     with ThreadingTCPServer(("127.0.0.1", 0), Handler) as server:
         server.calls = []
         server.wav = signal_wav()
+        server.art = art_fixture()
         server.entered, server.release = Event(), Event()
         server.release.set()
         monkeypatch.setattr(voicevox, "PORT", server.server_address[1])
@@ -173,7 +205,10 @@ def prepare(editor, engine):
     click(dlg, "loadSpeakers", wait=False)
     styles = dlg.findChild(QComboBox, "voiceStyle")
     wait_until(lambda: styles.count() == 2, timeout=10)
-    assert engine.calls == [("GET", "/speakers", {}, b"")]
+    assert engine.calls == [
+        ("GET", "/speakers", {}, b""),
+        ("GET", "/speaker_info", {"speaker_uuid": [TEST_UUID], "resource_format": ["base64"]}, b""),
+    ]
     QTest.keyClick(styles, Qt.Key.Key_End)
     assert "小声" in styles.currentText()
     assert dlg.findChild(QLineEdit, "credit").text() == "VOICEVOX:テスト話者"
@@ -196,10 +231,11 @@ def test_create_voice_undo_reopen_and_mix(editor, engine, monkeypatch, tmp_path)
     assert QApplication.activeModalWidget() is None and w.isEnabled()
     assert [(method, route) for method, route, _, _ in engine.calls] == [
         ("GET", "/speakers"),
+        ("GET", "/speaker_info"),
         ("POST", "/audio_query"),
         ("POST", "/synthesis"),
     ]
-    query, synthesis = engine.calls[1:]
+    query, synthesis = engine.calls[2:]
     assert query[2]["text"] == [SCRIPT]
     assert query[2]["speaker"] == synthesis[2]["speaker"] == ["42"]
     assert json.loads(synthesis[3])["accent_phrases"][0]["moras"][0]["text"] == "テ"
@@ -241,7 +277,7 @@ def test_create_voice_undo_reopen_and_mix(editor, engine, monkeypatch, tmp_path)
         assert onset / 48000 == pytest.approx(12 / after.fps, abs=1 / after.fps)
         assert rms(samples, 0.7) > 300
         assert rms(samples, 1.6) < 30
-    assert len(engine.calls) == 3  # Neither reopening nor exporting re-synthesizes audio.
+    assert len(engine.calls) == 4  # Neither reopening nor exporting re-synthesizes audio.
 
 
 def test_cancel_synthesis_keeps_timeline_and_files(editor, engine, monkeypatch, tmp_path):
@@ -298,4 +334,42 @@ def test_invalid_script_and_existing_file_do_not_send_text(editor, engine, monke
     assert "同名" in dlg.findChild(QLabel, "voiceStatus").text()
     assert existing.read_bytes() == b"preserve"
     assert not editor.project.assets and not editor.project.duration
-    assert engine.calls == [("GET", "/speakers", {}, b"")]
+    assert engine.calls == [
+        ("GET", "/speakers", {}, b""),
+        ("GET", "/speaker_info", {"speaker_uuid": [TEST_UUID], "resource_format": ["base64"]}, b""),
+    ]
+
+
+def test_artwork_matches_style_and_missing_is_nonfatal(editor, engine):
+    dlg = prepare(editor, engine)
+    styles = dlg.styles
+    assert styles.itemIcon(0).pixmap(40).toImage().pixelColor(20, 20).red() == 200
+    assert styles.itemIcon(1).pixmap(40).toImage().pixelColor(20, 20).green() == 200
+    assert dlg.speaker_name.text() == "テスト話者"
+    assert dlg.speaker_style.text() == "小声"
+    pix = dlg.portrait.pixmap().toImage()
+    assert pix.pixelColor(pix.width() // 2, pix.height() // 2).red() == 200
+    QTest.keyClick(styles, Qt.Key.Key_Home)
+    assert dlg.speaker_style.text() == "標準"
+    pix = dlg.portrait.pixmap().toImage()
+    assert pix.pixelColor(pix.width() // 2, pix.height() // 2).blue() == 200
+    assert dlg.credit.text() == "VOICEVOX:テスト話者"
+
+    engine.art = None
+    click(dlg, "loadSpeakers", wait=False)
+    wait_until(lambda: styles.count() == 2, timeout=10)
+    assert styles.currentData() == ("テスト話者", 13)
+    assert not styles.itemIcon(0).isNull() and not dlg.portrait.pixmap().isNull()
+    assert dlg.generate.isEnabled()
+    assert dlg.speaker_name.text() == "テスト話者"
+    assert not editor.project.assets
+
+
+def test_untrusted_images_not_read_or_requested(editor, engine):
+    engine.art = {
+        "portrait": "https://example.invalid/p.png",
+        "style_infos": [{"id": 13, "icon": "file:///etc/passwd"}, {"id": 42, "icon": "not base64!"}],
+    }
+    dlg = prepare(editor, engine)
+    assert all(choice.icon is None and choice.portrait is None for choice in dlg.choices)
+    assert dlg.generate.isEnabled()

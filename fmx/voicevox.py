@@ -207,7 +207,8 @@ class Engine:
         if self.stopped.is_set():
             raise VoiceError("中止しました。")
 
-    def _request(self, method, path, body=None, *, audio=False):
+    def _request(self, method, path, body=None, *, audio=False, max_json=MAX_JSON, timeout=None):
+        timeout = TIMEOUT if timeout is None else min(timeout, TIMEOUT)
         self.checkpoint()
         expired = Event()
 
@@ -215,14 +216,14 @@ class Engine:
             expired.set()
             self.interrupt()
 
-        timer = Timer(TIMEOUT, expire)
+        timer = Timer(timeout, expire)
         timer.start()
         try:
-            with closing(HTTPConnection("127.0.0.1", PORT, timeout=min(5, TIMEOUT))) as client:
+            with closing(HTTPConnection("127.0.0.1", PORT, timeout=min(5, timeout))) as client:
                 client.connect()
                 self.sock = client.sock
                 self.checkpoint()
-                self.sock.settimeout(TIMEOUT)
+                self.sock.settimeout(timeout)
                 headers = {"Content-Type": "application/json"} if body else {}
                 client.request(method, path, body, headers)
                 with client.getresponse() as response:
@@ -239,7 +240,7 @@ class Engine:
                         len(sizes) == 1 and sizes[0].isascii() and sizes[0].isdigit() and len(sizes[0]) <= 9
                     )
                     size = int(sizes[0])
-                    check(0 < size <= (MAX_WAV if audio else MAX_JSON))
+                    check(0 < size <= (MAX_WAV if audio else max_json))
                     data = response.read(size)
                     check(len(data) == size)
                     return data

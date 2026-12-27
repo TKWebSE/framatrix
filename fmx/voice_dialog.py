@@ -2,18 +2,20 @@
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
     QFileDialog,
+    QHBoxLayout,
     QLineEdit,
     QPlainTextEdit,
     QPushButton,
     QVBoxLayout,
 )
 
-from . import voicevox
+from . import voice_art, voicevox
 from .controls import button, combo, label, row
 from .model import Credit
 
@@ -26,7 +28,7 @@ class VoiceDialog(QDialog):
         self.editor, self.worker = editor, worker
         self.job = None
         self.setWindowTitle("VOICEVOX  •  ナレーション")
-        self.resize(550, 510)
+        self.resize(640, 610)
         layout = QVBoxLayout(self)
         layout.setSpacing(9)
         self.script = QPlainTextEdit()
@@ -40,8 +42,31 @@ class VoiceDialog(QDialog):
         self.load = button("話者を取得", "loadSpeakers", self.fetch)
         self.styles = combo([], "voiceStyle")
         self.styles.setMinimumContentsLength(16)
+        self.styles.setIconSize(QSize(40, 40))
+        self.styles.setMaxVisibleItems(8)
+        self.styles.setMinimumHeight(48)
         self.styles.setSizeAdjustPolicy(self.styles.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        layout.addWidget(row(label("話者 / スタイル"), self.styles, None, self.load))
+        self.portrait = label("", "voicePortrait")
+        self.portrait.setFixedSize(112, 128)
+        self.portrait.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.portrait.setAccessibleName("選択した話者のイラスト")
+        self.speaker_name = label("話者を選択", "voiceName")
+        self.speaker_name.setWordWrap(True)
+        self.speaker_style = label("画像がない場合も音声選択できます", "hint")
+        self.speaker_style.setWordWrap(True)
+        details = QVBoxLayout()
+        details.addWidget(self.speaker_name)
+        details.addWidget(self.speaker_style)
+        details.addWidget(self.styles)
+        details.addWidget(self.load, alignment=Qt.AlignmentFlag.AlignLeft)
+        selection = QHBoxLayout()
+        selection.addWidget(self.portrait)
+        selection.addLayout(details, 1)
+        layout.addWidget(label("話者 / スタイル", "panelTitle"))
+        layout.addLayout(selection)
+        self.choices = []
+        self.fallback = voice_art.fallback_icon()
+        self.preview_index = -2
         self.credit = QLineEdit()
         self.credit.setObjectName("credit")
         self.credit.setReadOnly(True)
@@ -92,6 +117,19 @@ class VoiceDialog(QDialog):
         text = self.script.toPlainText()
         self.count.setText(f"{len(text)} / {voicevox.MAX_TEXT} 文字")
         data = self.styles.currentData()
+        index = self.styles.currentIndex()
+        # Update only on selection changes, not every script keystroke.
+        if self.preview_index != index:
+            self.preview_index = index
+            choice = self.choices[index] if 0 <= index < len(self.choices) else None
+            picture = QPixmap.fromImage(choice.portrait) if choice and choice.portrait else self.fallback
+            self.portrait.setPixmap(
+                picture.scaled(
+                    108, 124, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
+                )
+            )
+            self.speaker_name.setText(choice.name if choice else "話者を選択")
+            self.speaker_style.setText(choice.style if choice else "画像無しでも選択できます")
         self.credit.setText(f"VOICEVOX:{data[0]}" if data else "")
         self.copy.setEnabled(bool(data))
         self.generate.setEnabled(idle and bool(data) and voicevox.valid_script(text))
@@ -105,8 +143,9 @@ class VoiceDialog(QDialog):
 
     def fetch(self):
         self.styles.clear()
+        self.choices = []
         self.engine = voicevox.Engine()
-        self.run("話者を取得", lambda stop, report: self.engine.speakers())
+        self.run("話者を取得", lambda stop, report: voice_art.catalog(self.engine))
 
     def create(self):
         filename, _ = QFileDialog.getSaveFileName(
@@ -145,8 +184,8 @@ class VoiceDialog(QDialog):
                 else "処理できませんでした。VOICEVOX と保存先を確認してください。"
             )
         elif job.kind == "話者を取得":
-            for who, style, key in job.result:
-                self.styles.addItem(f"{who}  /  {style}", (who, key))
+            self.choices = job.result
+            voice_art.populate(self.styles, self.choices)
             self.status.setText("話者を選んで、生成ボタンから新しい WAV の保存先を指定してください。")
         else:
             place, selection = job.result

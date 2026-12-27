@@ -1,0 +1,237 @@
+"""Local talk generation. The window-modal dialog owns its worker until completion."""
+
+from pathlib import Path
+
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtGui import QPixmap
+from PySide6.QtWidgets import (
+    QApplication,
+    QDialog,
+    QFileDialog,
+    QHBoxLayout,
+    QLineEdit,
+    QPlainTextEdit,
+    QPushButton,
+    QVBoxLayout,
+)
+
+from . import voice_art, voicevox
+from .controls import button, combo, label, row
+from .model import Credit
+
+TERMS = "https://voicevox.hiroshiba.jp/term/"
+CONFIRM = (
+    "生成した音声は「利用条件が未確認」で登録します。話者ごとの規約を確認したら、\n"
+    "素材一覧で音声を選び「クレジット」の確認欄にチェックを入れてください。"
+)
+
+
+class VoiceDialog(QDialog):
+    def __init__(self, editor, worker):
+        super().__init__(editor)
+        self.editor, self.worker = editor, worker
+        self.job = None
+        self.setWindowTitle("VOICEVOX  •  ナレーション")
+        self.resize(640, 610)
+        layout = QVBoxLayout(self)
+        layout.setSpacing(9)
+        self.script = QPlainTextEdit()
+        self.script.setAcceptDrops(False)
+        self.script.viewport().setAcceptDrops(False)
+        self.script.setObjectName("script")
+        self.script.setPlaceholderText("読み上げる台本を入力してください")
+        self.count = label("", "hint")
+        layout.addWidget(row(label("台本", "panelTitle"), None, self.count))
+        layout.addWidget(self.script)
+        self.load = button("話者を取得", "loadSpeakers", self.fetch)
+        self.styles = combo([], "voiceStyle")
+        self.styles.setMinimumContentsLength(16)
+        self.styles.setIconSize(QSize(40, 40))
+        self.styles.setMaxVisibleItems(8)
+        self.styles.setMinimumHeight(48)
+        self.styles.setSizeAdjustPolicy(self.styles.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.portrait = label("", "voicePortrait")
+        self.portrait.setFixedSize(112, 128)
+        self.portrait.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.portrait.setAccessibleName("選択した話者のイラスト")
+        self.speaker_name = label("話者を選択", "voiceName")
+        self.speaker_name.setWordWrap(True)
+        self.speaker_style = label("画像がない場合も音声選択できます", "hint")
+        self.speaker_style.setWordWrap(True)
+        details = QVBoxLayout()
+        details.addWidget(self.speaker_name)
+        details.addWidget(self.speaker_style)
+        details.addWidget(self.styles)
+        details.addWidget(self.load, alignment=Qt.AlignmentFlag.AlignLeft)
+        selection = QHBoxLayout()
+        selection.addWidget(self.portrait)
+        selection.addLayout(details, 1)
+        layout.addWidget(label("話者 / スタイル", "panelTitle"))
+        layout.addLayout(selection)
+        self.choices = []
+        self.attempted = set()
+        self.fallback = voice_art.fallback_icon()
+        self.preview_index = -2
+        self.credit = QLineEdit()
+        self.credit.setObjectName("credit")
+        self.credit.setReadOnly(True)
+        self.copy = button(
+            "コピー", "copyVoice", lambda: QApplication.clipboard().setText(self.credit.text())
+        )
+        layout.addWidget(row(label("クレジット"), self.credit, self.copy))
+        layout.addWidget(label("公開時は VOICEVOX の使用を明記し、各話者の利用規約も確認してください。"))
+        layout.addWidget(label(CONFIRM, "confirmGuide"))
+        for title, url in (
+            ("ソフトウェア利用規約", TERMS),
+            ("公式入手先・話者情報", "https://voicevox.hiroshiba.jp/"),
+        ):
+            link = label(f"{title}    {url}", "hint")
+            link.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            layout.addWidget(
+                row(
+                    link,
+                    None,
+                    button("URL をコピー", "copyURL", lambda u=url: QApplication.clipboard().setText(u)),
+                )
+            )
+        layout.addWidget(
+            label(
+                "接続先はこの PC の 127.0.0.1:50021 のみ。生成時に台本がエンジンに渡り、\nエンジン側のアクセスログに残る場合があります。",
+                "hint",
+            )
+        )
+        self.status = label("公式版を起動し「話者を取得」を押してください。", "voiceStatus")
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
+        self.generate = button("生成して WAV を保存・配置", "generateVoice", self.create)
+        self.cancel = button("閉じる", "cancelVoice", self.reject)
+        layout.addWidget(
+            row(label(f"再生位置   {editor.frame} f", "hint"), None, self.cancel, self.generate)
+        )
+        for item in self.findChildren(QPushButton):
+            item.setAutoDefault(False)
+        self.styles.currentIndexChanged.connect(self.selection_changed)
+        self.script.textChanged.connect(self.update_controls)
+        self.update_controls()
+
+    def update_controls(self):
+        idle = self.job is None
+        self.load.setEnabled(idle)
+        self.script.setReadOnly(not idle)
+        self.styles.setEnabled(idle and bool(self.styles.count()))
+        self.cancel.setText("閉じる" if idle else "中止")
+        text = self.script.toPlainText()
+        self.count.setText(f"{len(text)} / {voicevox.MAX_TEXT} 文字")
+        data = self.styles.currentData()
+        index = self.styles.currentIndex()
+        # Update only on selection changes, not every script keystroke.
+        if self.preview_index != index:
+            self.preview_index = index
+            choice = self.choices[index] if 0 <= index < len(self.choices) else None
+            picture = QPixmap.fromImage(choice.portrait) if choice and choice.portrait else self.fallback
+            self.portrait.setPixmap(
+                picture.scaled(
+                    108, 124, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
+                )
+            )
+            self.speaker_name.setText(choice.name if choice else "話者を選択")
+            self.speaker_style.setText(choice.style if choice else "画像無しでも選択できます")
+        self.credit.setText(f"VOICEVOX:{data[0]}" if data else "")
+        self.copy.setEnabled(bool(data))
+        self.generate.setEnabled(idle and bool(data) and voicevox.valid_script(text))
+
+    def run(self, kind, action):
+        self.job = self.worker(kind, action)
+        self.status.setText(kind + "中…")
+        self.update_controls()
+        if kind == "話者を取得":
+            self.job.percent.connect(self.art_progress)
+        self.job.finished.connect(self.worker_done)
+        self.job.start()
+
+    def art_progress(self, value):
+        if self.job is not None and self.job.kind == "話者を取得":
+            self.status.setText(f"話者画像を取得中… {value}%")
+
+    def selection_changed(self):
+        self.update_controls()
+        index = self.styles.currentIndex()
+        if self.job is not None or not 0 <= index < len(self.choices):
+            return
+        choice = self.choices[index]
+        if choice.uuid is None or choice.key in self.attempted or (choice.icon and choice.portrait):
+            return
+        self.attempted.add(choice.key)
+        self.engine = voicevox.Engine()
+        self.run("選択した話者画像を取得", lambda stop, report: voice_art.selected_art(self.engine, choice))
+
+    def fetch(self):
+        self.choices = []
+        self.attempted.clear()
+        self.styles.clear()
+        self.engine = voicevox.Engine()
+        self.run("話者を取得", lambda stop, report: voice_art.catalog(self.engine, report, max_groups=2))
+
+    def create(self):
+        filename, _ = QFileDialog.getSaveFileName(
+            self,
+            "ナレーションを新しい WAV に保存",
+            "",
+            "WAV (*.wav)",
+            options=QFileDialog.Option.DontConfirmOverwrite | QFileDialog.Option.DontResolveSymlinks,
+        )
+        if not filename:
+            return
+        if not Path(filename).suffix:
+            filename += ".wav"
+        self.engine = voicevox.Engine()
+        args = (
+            self.engine,
+            self.editor.project,
+            self.editor.frame,
+            self.editor.lane,
+            self.script.toPlainText(),
+            self.styles.currentData()[1],
+            filename,
+            Credit(notice=self.credit.text(), terms=TERMS, source="https://voicevox.hiroshiba.jp/"),
+        )
+        self.run("音声を生成", lambda stop, report: voicevox.generate(*args))
+
+    def worker_done(self):
+        job, self.job = self.job, None
+        job.wait()
+        job.deleteLater()
+        self.update_controls()
+        if job.error:
+            self.status.setText(
+                str(job.error)
+                if isinstance(job.error, voicevox.VoiceError)
+                else "処理できませんでした。VOICEVOX と保存先を確認してください。"
+            )
+        elif job.kind == "話者を取得":
+            self.choices = job.result
+            self.attempted.update(c.key for c in self.choices if c.prefetched)
+            self.styles.blockSignals(True)
+            voice_art.populate(self.styles, self.choices)
+            self.styles.blockSignals(False)
+            self.preview_index = -2
+            self.status.setText("話者を選んで、生成ボタンから新しい WAV の保存先を指定してください。")
+            self.selection_changed()
+        elif job.kind == "選択した話者画像を取得":
+            voice_art.update_icon(self.styles, self.choices, job.result)
+            self.preview_index = -2
+            self.update_controls()
+            self.status.setText("話者を選んで、生成ボタンから新しい WAV の保存先を指定してください。")
+        else:
+            place, selection = job.result
+            if self.editor.edit(place, selection):
+                self.editor.assets.setCurrentRow(len(self.editor.project.assets) - 1)
+                self.editor.message(f"ナレーションを配置しました    クレジット   {self.credit.text()}")
+            self.accept()
+
+    def reject(self):
+        if self.job:
+            self.status.setText("中止しています…")
+            self.engine.cancel()
+        else:
+            super().reject()

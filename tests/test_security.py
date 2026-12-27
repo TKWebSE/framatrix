@@ -9,7 +9,7 @@ from threading import Event
 
 import pytest
 
-from fmx import media, storage
+from fmx import media, storage, voicevox
 from fmx.model import Clip, Project
 from fmx.render import Cancelled, frame, render
 
@@ -303,6 +303,28 @@ def test_cancel_preserves_existing_output_and_removes_partials(tmp_path, project
     assert set(tmp_path.iterdir()) == before
 
 
+LOOPBACK_CLIENTS = {"voicevox.py": 50021, "comfyui.py": 8188}
+
+
+def test_loopback_clients_have_a_literal_address():
+    """The host is a constant in the call itself, so no setting or response can change it."""
+    package = Path(voicevox.__file__).parent
+    for name, port in LOOPBACK_CLIENTS.items():
+        tree = ast.parse((package / name).read_text(encoding="utf-8"))
+        calls = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call) and ast.unparse(node.func).endswith("HTTPConnection")
+        ]
+        assert [[ast.unparse(arg) for arg in call.args] for call in calls] == [["'127.0.0.1'", "PORT"]]
+        ports = [
+            node.value.value
+            for node in tree.body
+            if isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) == "PORT"
+        ]
+        assert ports == [port]
+
+
 def test_no_network_remote_ipc_or_shell_entry_points():
     """Flag new external-facing dependencies for review. Complement with strace."""
     forbidden = {
@@ -330,6 +352,12 @@ def test_no_network_remote_ipc_or_shell_entry_points():
             else:
                 continue
             for module in imports:
+                if source.name in LOOPBACK_CLIENTS and module in {
+                    "http.client.HTTPConnection",
+                    "http.client.HTTPException",
+                    "socket.SHUT_RDWR",
+                }:
+                    continue  # Direct loopback clients only. See test_voicevox.py and test_comfyui.py.
                 assert not any(module == name or module.startswith(name + ".") for name in forbidden), (
                     source,
                     module,

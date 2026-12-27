@@ -1,5 +1,6 @@
 """Desktop shell. Only immutable history snapshots cross the worker boundary."""
 
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -27,12 +28,16 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import demo, media, render, storage
+from . import credits, demo, media, render, storage
 from .controls import Inspector, Screen, button, combo, label, row, spin
+from .manga_dialog import MangaDialog
 from .model import KINDS, TITLES, Clip, History, Project, Track, require, resize, retime, split, trim
+from .modes import ModeDialog, mode_name, over_short_limit
 from .preview import ProxyCache, source_identity
+from .scene_dialog import SceneDialog
 from .style import STYLE
 from .timeline import Timeline, timecode
+from .voice_dialog import VoiceDialog
 
 FILTER = "メディア (" + " ".join("*" + x for x in sorted(storage.MEDIA)) + ")"
 PROJECT = "FRAMATRIX (*.fmx)"
@@ -87,8 +92,12 @@ class MainWindow(QMainWindow):
         self.file_revision = None
         self.lane, self.index = -1, -1
         self.frame = 0
+        self.manga_dialog = None
+        self.voice_dialog = None
+        self.scene_dialog = None
         self.job = self.pending = None
         self.closing = False
+        self.close_after_dialog = False
         self.found = {}  # Source path -> usable, so edits do not re-check every file.
         self.cache = TemporaryDirectory(prefix="framatrix-", ignore_cleanup_errors=True)
         self.proxy = None
@@ -114,6 +123,11 @@ class MainWindow(QMainWindow):
         self.setStyleSheet(STYLE)
         self.resize(1380, 900)
         self.build()
+        # Text editors and their viewports can otherwise accept Explorer's MoveAction.
+        # Only the main window may negotiate a file drop.
+        for child in self.findChildren(QWidget):
+            child.setAcceptDrops(False)
+        self.setAcceptDrops(True)
         self.refresh()
 
     @property
@@ -145,6 +159,7 @@ class MainWindow(QMainWindow):
             button("開く", "openProject", self.open),
             button("保存", "save", self.save),
             button("別名で保存", "saveAs", lambda: self.save(True)),
+            button("自動生成モード", "autoGenerate", self.auto_generate),
             button("サンプル", "demo", self.sample, "選択先に編集用の無音サンプルを作成"),
             None,
             self.quality,
@@ -169,7 +184,9 @@ class MainWindow(QMainWindow):
         self.main.addWidget(self.editor())
         self.main.setSizes([460, 330])
         shell.addWidget(self.main)
-        self.status = label("素材を取り込んで、タイムラインに配置してください。", "hint")
+        self.status = label(
+            "素材をドロップするか「取り込み」で選び、タイムラインに配置してください。", "hint"
+        )
         self.status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.peak = label("ピーク   —", "hint")
@@ -178,7 +195,10 @@ class MainWindow(QMainWindow):
         self.stop = button("中止", "cancelJob", self.cancel)
         self.stop.hide()
         self.progress.hide()
-        shell.addWidget(row(self.status, self.peak, self.progress, self.stop))
+        self.export_notes = None
+        self.show_notes = button("概要欄のクレジット", "exportCredits", self.show_export_credits)
+        self.show_notes.hide()
+        shell.addWidget(row(self.status, self.show_notes, self.peak, self.progress, self.stop))
         for hotkey, action in (
             ("Ctrl+S", self.save),
             ("Ctrl+O", self.open),
@@ -227,6 +247,7 @@ class MainWindow(QMainWindow):
     def library(self):
         self.assets = QListWidget()
         self.assets.setObjectName("assets")
+        self.assets.setToolTip("エクスプローラーから動画・画像・音声をここにドロップできます。")
         self.assets.itemDoubleClicked.connect(lambda _: self.add())
         self.assets.setMinimumSize(185, 75)
         self.sizes = combo([f"{w} × {h}" for w, h in SIZES], "resolution")
@@ -239,13 +260,25 @@ class MainWindow(QMainWindow):
         self.fps.activated.connect(lambda _: self.settings())
         self.background.editingFinished.connect(self.settings)
         return panel(
-            row(label("素材", "panelTitle"), None, button("＋ 取り込み", "importMedia", self.import_files)),
+            row(
+                label("素材", "panelTitle"),
+                None,
+                button("クレジット", "editCredits", self.edit_credits, "選択中の素材・字幕フォントの情報"),
+                button("＋ 取り込み", "importMedia", self.import_files),
+            ),
             self.assets,
             row(
                 button("再リンク", "relink", self.relink),
                 button("一覧から外す", "removeMedia", self.remove_asset),
             ),
             button("＋ タイムラインに配置", "addClip", self.add),
+            button("＋ VOICEVOX ナレーション", "voicevox", self.narrate),
+            button(
+                "＋ AI 映像素材",
+                "scene",
+                self.make_scene,
+                "この PC の ComfyUI で画像と短い無音動画を生成します",
+            ),
             label("プロジェクト", "panelTitle"),
             row(self.sizes, self.fps, label("fps", "hint")),
             row(label("背景色", "hint"), None, self.background),
@@ -253,13 +286,18 @@ class MainWindow(QMainWindow):
 
     def monitor(self):
         self.screen = Screen()
+        self.mode = label("", "videoMode")
+        self.mode.setStyleSheet("color: #64deca; font-weight: bold;")
+        self.short_notice = label("3分を超えています。長さを変えずに書き出せます。", "shortNotice")
+        self.short_notice.setStyleSheet("color: #ffc779;")
         self.preview_size = combo(["低負荷  360p", "標準  540p", "高精細  720p"], "previewSize")
         self.preview_size.activated.connect(lambda _: self.refresh())
         self.clock = label("", "clock")
         self.duration = label("", "hint")
         self.play_btn = button(" ▶ 再生 ", "play", self.play, "初回は合成プレビューを準備します")
         return panel(
-            row(label("プレビュー", "panelTitle"), None, self.preview_size),
+            row(label("プレビュー", "panelTitle"), self.mode, None, self.preview_size),
+            self.short_notice,
             self.screen,
             row(
                 self.clock,
@@ -352,8 +390,10 @@ class MainWindow(QMainWindow):
         name = self.path.name if self.path else "新規プロジェクト"
         self.setWindowTitle(("● " if self.project != self.saved else "") + name + "   —   FRAMATRIX")
 
-    def replace(self, p, path=None):
-        revision = path.stat() if path else None
+    def replace(self, p, path=None, revision=None):
+        if path is not None and revision is None:
+            saved, revision = storage.load_with_revision(path)
+            require(saved == p, "生成後にプロジェクトが変更されました。開き直してください。")
         self.preview_cache.clear()
         self.history = History(p)
         self.path, self.saved = path, p
@@ -371,7 +411,8 @@ class MainWindow(QMainWindow):
         if folder:
             try:
                 path = demo.create(folder)
-                self.replace(storage.load(path), path)
+                project, revision = storage.load_with_revision(path)
+                self.replace(project, path, revision)
                 self.seek(106)
                 self.select(0, 0)
                 self.message(f"サンプルを作成しました   {path}")
@@ -379,8 +420,12 @@ class MainWindow(QMainWindow):
                 self.warn(e)
 
     def new(self):
-        if self.discard():
-            self.replace(Project())
+        if not self.discard():
+            return
+        dialog = ModeDialog(self)
+        if dialog.exec():
+            self.replace(dialog.project)
+        dialog.deleteLater()
 
     def open(self):
         if not self.discard():
@@ -388,7 +433,8 @@ class MainWindow(QMainWindow):
         path, _ = QFileDialog.getOpenFileName(self, "プロジェクトを開く", "", PROJECT)
         if path:
             try:
-                self.replace(storage.load(path), Path(path))
+                project, revision = storage.load_with_revision(path)
+                self.replace(project, Path(path), revision)
             except (ValueError, OSError) as e:
                 self.warn(e)
 
@@ -400,7 +446,9 @@ class MainWindow(QMainWindow):
             return None
         path = storage.local(name if Path(name).suffix else name + ext)
         require(path.suffix.lower() == ext, ext + " を指定してください")
-        exists = path.stat() if path.exists() else False
+        exists = False
+        if path.exists():
+            exists = storage.project_revision(path) if ext == ".fmx" else path.stat()
         if exists and not self.ask(f"既存ファイルを置き換えますか？\n{path}"):
             return None
         return path, exists
@@ -414,28 +462,137 @@ class MainWindow(QMainWindow):
             )
             if result:
                 path, overwrite = result
-                storage.save(self.project, path, overwrite=overwrite)
+                revision = storage.save(self.project, path, overwrite=overwrite)
                 self.path, self.saved = path, self.project
-                self.file_revision = path.stat()
+                self.file_revision = revision
                 self.update_title()
                 self.message(f"保存しました   {path}")
         except (ValueError, OSError) as e:
             self.warn(e)
 
+    def auto_generate(self):
+        self.autoplay = False
+        self.player.pause()
+        dialog = self.manga_dialog = MangaDialog(self, Worker)
+        dialog.finished.connect(self.manga_finished)
+        dialog.open()
+
+    def manga_finished(self, accepted):
+        dialog, self.manga_dialog = self.manga_dialog, None
+        dialog.deleteLater()
+        if accepted:
+            project, path = dialog.result_project
+            if self.close_after_dialog or not self.discard():
+                self.message(f"編集中の内容を保持しました。生成済みの作品はこちらです    {path}")
+                return
+            try:
+                self.replace(project, path)
+                self.message(f"生成しました。説明欄.txt とプロジェクトの保存先    {path.parent}")
+            except (ValueError, OSError) as error:
+                self.warn(error)
+
+    def edit_credits(self):
+        dialog = credits.EditCredits(self, self.assets.currentRow())
+        dialog.exec()
+        dialog.deleteLater()
+
+    def show_export_credits(self):
+        if self.export_notes is not None:
+            dialog = credits.ExportCredits(self, self.export_notes)
+            dialog.exec()
+            dialog.deleteLater()
+
+    def clear_export_credits(self):
+        self.export_notes = None
+        self.show_notes.hide()
+
+    def narrate(self):
+        self.autoplay = False
+        self.player.pause()
+        dialog = self.voice_dialog = VoiceDialog(self, Worker)
+        dialog.finished.connect(self.voice_finished)
+        dialog.open()
+
+    def voice_finished(self):
+        self.voice_dialog.deleteLater()
+        self.voice_dialog = None
+
+    def make_scene(self):
+        self.autoplay = False
+        self.player.pause()
+        dialog = self.scene_dialog = SceneDialog(self, Worker)
+        dialog.finished.connect(self.scene_finished)
+        dialog.open()
+
+    def scene_finished(self):
+        self.scene_dialog.deleteLater()
+        self.scene_dialog = None
+
     def import_files(self):
         paths, _ = QFileDialog.getOpenFileNames(self, "素材を取り込む", "", FILTER)
         if paths:
+            self.import_paths(paths)
 
-            def inspect(stop, report):
-                assets = []
-                for i, path in enumerate(paths):
-                    if stop.is_set():
-                        raise render.Cancelled()
-                    assets.append(media.probe(path))
-                    report((i + 1) * 100 // len(paths))
-                return assets
+    def import_paths(self, paths):
+        def inspect(stop, report):
+            assets = []
+            for i, path in enumerate(paths):
+                if stop.is_set():
+                    raise render.Cancelled()
+                assets.append(media.probe(path))
+                report((i + 1) * 100 // len(paths))
+            return assets
 
-            self.launch("取り込み", inspect)
+        self.launch("取り込み", inspect)
+
+    def _drop_paths(self, event, dropped=False):
+        event.ignore()
+        if self.closing or not self.main.isEnabled() or QApplication.activeModalWidget() is not None:
+            return
+        if not event.possibleActions() & Qt.DropAction.CopyAction or not event.mimeData().hasUrls():
+            return
+        urls = event.mimeData().urls()
+        if not urls:
+            return
+        # Check syntax only here. The import worker validates drives, links and files.
+        paths = []
+        try:
+            require(len(self.project.assets) + len(urls) <= 5000, "素材は合計5000件までです")
+            for url in urls:
+                require(
+                    url.isValid()
+                    and url.isLocalFile()
+                    and not url.authority()
+                    and not url.hasQuery()
+                    and not url.hasFragment(),
+                    "PC 内の素材ファイルをドロップしてください",
+                )
+                path = storage.check_path(url.toLocalFile())
+                require(path.suffix.lower() in storage.MEDIA, f"非対応の素材形式です: {path.name}")
+                paths.append(str(path))
+        except ValueError as error:
+            # Qt repeats a refused drag on every mouse move and never sends its drop, so this is
+            # the only place to give the reason. Say it once instead of on every move.
+            if dropped or self.status.text() != str(error):
+                self.message(str(error))
+            return
+
+        # Explorer may propose Move. Never authorize removal of the source files.
+        event.setDropAction(Qt.DropAction.CopyAction)
+        event.accept()
+        return paths
+
+    def dragEnterEvent(self, event):
+        self.dragMoveEvent(event)
+
+    def dragMoveEvent(self, event):
+        if self._drop_paths(event):
+            event.accept(self.rect())
+
+    def dropEvent(self, event):
+        paths = self._drop_paths(event, dropped=True)
+        if paths:
+            self.import_paths(paths)
 
     def relink(self):
         i = self.assets.currentRow()
@@ -443,7 +600,19 @@ class MainWindow(QMainWindow):
             return self.message("一覧から素材を選択してください")
         path, _ = QFileDialog.getOpenFileName(self, "素材を再リンク", "", FILTER)
         if path:
-            self.launch("再リンク", lambda stop, report: (i, media.probe(path)))
+            original = self.project.assets[i]
+
+            def inspect(stop, report):
+                asset = media.probe(path)
+                if original.image_digest:
+                    require(
+                        storage.image_digest(path) == original.image_digest,
+                        "確認した画像と内容が違います。別の画像を使う場合は再生成してください。",
+                    )
+                    asset.image_digest = original.image_digest
+                return i, asset
+
+            self.launch("再リンク", inspect)
 
     def remove_asset(self):
         idx = self.assets.currentRow()
@@ -495,6 +664,7 @@ class MainWindow(QMainWindow):
             self.refresh()
 
     def refresh(self, switch=False):
+        self.clear_export_credits()
         self.invalidate()
         self.update_title()
         self.undo_btn.setEnabled(bool(self.history.past))
@@ -504,6 +674,8 @@ class MainWindow(QMainWindow):
             if w.findText(value) < 0:
                 w.addItem(value)
             w.setCurrentText(value)
+        self.mode.setText(mode_name(p))
+        self.short_notice.setVisible(over_short_limit(p))
         self.background.setText(p.background)
         self.list_assets()
         self.frame = min(max(0, p.duration - 1), self.frame)
@@ -769,6 +941,7 @@ class MainWindow(QMainWindow):
         except (OSError, ValueError) as e:
             return self.warn(e)
         if result:
+            self.clear_export_credits()
             path, overwrite = result
             i = self.quality.currentIndex()
             crf = [17, 21, 26, 20][i]
@@ -867,6 +1040,7 @@ class MainWindow(QMainWindow):
 
             def link(p):
                 require(p.assets[i].kind == a.kind, "同じ種類の素材を選んでください")
+                a.credit = replace(p.assets[i].credit, confirmed=False)
                 p.assets[i] = a
 
             if self.edit(link):
@@ -882,9 +1056,30 @@ class MainWindow(QMainWindow):
                 self.message("プレビューの準備ができました")
                 self.player.setSource(QUrl.fromLocalFile(str(path)))
             else:
+                self.export_notes = credits.report(self.project)
+                _, warnings = self.export_notes
+                suffix = f"  ⚠ 要確認 {len(warnings)}件" if warnings else ""
+                self.show_notes.setText("概要欄のクレジット" + suffix)
+                self.show_notes.show()
                 self.message(f"書き出しました   {path}")
 
+    def resume_close(self):
+        # The dialog connected first, so it has already handled the end of its worker.
+        self.close_after_dialog = False
+        self.close()
+
     def closeEvent(self, event):
+        dialog = self.manga_dialog or self.voice_dialog or self.scene_dialog
+        if dialog is not None:
+            job = dialog.job
+            dialog.reject()  # Without a job this closes it, and the exit check below follows.
+            if job is not None:
+                # The dialog must stay until its cancelled worker ends. Then come back here.
+                if not self.close_after_dialog:
+                    self.close_after_dialog = True
+                    job.finished.connect(self.resume_close)
+                event.ignore()
+                return
         if not self.closing and not self.discard():
             event.ignore()
             return

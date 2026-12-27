@@ -1,16 +1,17 @@
 """Local paths, strict project schema and transactional writes."""
 
 import errno
+import hashlib
 import json
 import os
 import shutil
 import time
 from contextlib import contextmanager
-from dataclasses import asdict, fields
+from dataclasses import asdict, dataclass, fields
 from pathlib import Path, PureWindowsPath
 from tempfile import mkdtemp
 
-from .model import Asset, Clip, Key, Project, Track, require, validate
+from .model import Asset, Clip, Credit, Key, Project, Promotion, Track, require, validate
 
 MEDIA = {
     ".png",
@@ -32,6 +33,8 @@ MEDIA = {
     ".aac",
 }
 MAX_BYTES = 16 * 1024 * 1024
+# Version 1 is the original schema. Version 2 adds credits, the promotion and image digests.
+NEWEST = 2
 
 
 def check_path(value):
@@ -81,6 +84,19 @@ def local(value):
     path = check_drive(check_path(value))
     require(not linked(path), "リンクやジャンクションではなく実ファイルを選択してください")
     return path
+
+
+def image_digest(path, snapshot=None):
+    path = local(path)
+    limit = 32 * 1024**2
+    require(path.is_file() and 0 < path.stat().st_size <= limit, "32 MiB 以下の画像を指定してください。")
+    with path.open("rb") as stream:
+        data = stream.read(limit + 1)
+    require(0 < len(data) <= limit, "画像のサイズが不正です。")
+    if snapshot is not None:
+        with local(snapshot).open("xb") as out:
+            out.write(data)
+    return hashlib.sha256(data).hexdigest()
 
 
 def available(path):
@@ -174,11 +190,63 @@ def _remove(folder):
         _leftovers.add(folder)  # Retried before the next write and when the app closes.
 
 
+@dataclass(frozen=True)
+class ProjectRevision:
+    stat: os.stat_result
+    digest: bytes
+
+
+def _project_snapshot(path):
+    path = local(path)
+    require(path.suffix.lower() == ".fmx" and path.is_file(), "プロジェクトが見つかりません")
+    with path.open("rb") as source:
+        info = os.fstat(source.fileno())
+        data = source.read(MAX_BYTES + 1)
+        unchanged(info, os.fstat(source.fileno()))
+    require(len(data) <= MAX_BYTES, "プロジェクトが大きすぎます")
+    unchanged(info, local(path).stat())
+    return data, ProjectRevision(info, hashlib.sha256(data).digest())
+
+
+def project_revision(path):
+    return _project_snapshot(path)[1]
+
+
+@contextmanager
+def _project_lock(path, before):
+    """Serialize the final check and replace between editors, without waiting in Qt."""
+    busy = "別のウィンドウで保存中です。別名で保存してください"
+    if os.name == "nt":
+        # An open destination would prevent Windows from replacing it. The OS
+        # deletes this exclusive marker on close, even if the process exits.
+        marker = path.with_name(f".fmx-{before.st_dev:x}-{before.st_ino:x}.lock")
+        try:
+            fd = os.open(marker, os.O_CREAT | os.O_EXCL | os.O_TEMPORARY | os.O_RDWR, 0o600)
+        except (FileExistsError, PermissionError) as error:
+            raise ValueError(busy) from error
+        try:
+            yield
+        finally:
+            os.close(fd)
+    else:
+        import fcntl
+
+        with path.open("rb") as current:
+            try:
+                fcntl.flock(current, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as error:
+                raise ValueError(busy) from error
+            yield
+
+
 @contextmanager
 def output(project, path, extension, overwrite):
     sweep()
     path = _destination(project, path, extension)
     before = None
+    revision = overwrite if isinstance(overwrite, ProjectRevision) else None
+    if revision:
+        overwrite = revision.stat
     if path.exists():
         if not overwrite:
             raise FileExistsError(f"保存先に同名ファイルがあります: {path.name}")
@@ -186,11 +254,23 @@ def output(project, path, extension, overwrite):
         before = path.stat()
         if overwrite is not True:
             unchanged(overwrite, before)
+    elif revision:
+        raise ValueError("保存先が移動または削除されました。別名で保存してください")
     with _scratch(path.parent) as folder:
         partial = folder / ("result" + extension)
         yield partial
         _destination(project, path, extension)
-        if before is not None:
+        if before is not None and extension == ".fmx":
+            with _project_lock(path, before):
+                unchanged(before, local(path).stat())
+                if revision:
+                    require(
+                        project_revision(path).digest == revision.digest,
+                        "保存先の内容が変更されました。別名で保存してください",
+                    )
+                unchanged(before, local(path).stat())
+                os.replace(partial, path)
+        elif before is not None:
             unchanged(before, path.stat())
             os.replace(partial, path)
         elif os.name == "nt":
@@ -234,18 +314,59 @@ def _rename_new(partial, path):
     raise OSError(code, os.strerror(code), path)
 
 
-def save(project, path, overwrite=False):
+def _extended(project):
+    """True if the project uses anything that the version 1 schema does not have."""
+    return (
+        project.promotion is not None
+        or project.font_credit != Credit()
+        or any(a.image_digest or a.credit != Credit() for a in project.assets)
+    )
+
+
+def project_bytes(project):
     validate(project)
-    data = json.dumps(asdict(project), ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
+    record = asdict(project)
+    # Only the file carries the newer number. In memory every project has version 1.
+    if _extended(project):
+        record["version"] = NEWEST
+    if project.promotion is None:
+        del record["promotion"]
+    # Keep files without attribution byte-compatible with the original schema.
+    if project.font_credit == Credit():
+        del record["font_credit"]
+    for obj, asset in zip(record["assets"], project.assets, strict=True):
+        if not asset.image_digest:
+            del obj["image_digest"]
+        if asset.credit == Credit():
+            del obj["credit"]
+    data = json.dumps(record, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
     require(len(data) <= MAX_BYTES, "プロジェクトが大きすぎます")
+    return data
+
+
+def save(project, path, overwrite=False):
+    data = project_bytes(project)
     with output(project, path, ".fmx", overwrite) as partial:
         with partial.open("xb") as f:
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
+    # A rename can change the file ID on FAT. Adopt the published revision
+    # only if it still contains the bytes this editor wrote.
+    published, revision = _project_snapshot(path)
+    require(published == data, "保存直後に内容が変更されました。別名で保存してください")
+    return revision
 
 
 def _record(cls, item, **children):
+    if type(item) is dict and cls is Asset:
+        item.setdefault("image_digest", "")
+    if type(item) is dict and cls is Project:
+        promo = item.get("promotion")
+        item["promotion"] = _record(Promotion, promo) if promo is not None else None
+    if type(item) is dict and cls in (Project, Asset):
+        key = "font_credit" if cls is Project else "credit"
+        item[key] = _record(Credit, item[key]) if key in item else Credit()
     require(
         type(item) is dict and item.keys() == {f.name for f in fields(cls)},
         "プロジェクトの項目に過不足があります",
@@ -262,14 +383,27 @@ def _unique(pairs):
     return obj
 
 
+def _read_version(raw):
+    """Name a newer format before its unknown fields fail as "missing or extra items"."""
+    if type(raw) is dict and type(raw.get("version")) is int:
+        require(
+            raw["version"] <= NEWEST,
+            "新しい版の FRAMATRIX で保存されたファイルです。アプリを更新してください",
+        )
+        if raw["version"] == NEWEST:
+            raw["version"] = 1
+
+
 def load(path):
-    path = local(path)
-    require(path.suffix.lower() == ".fmx" and path.is_file(), "プロジェクトが見つかりません")
-    with path.open("rb") as source:
-        data = source.read(MAX_BYTES + 1)
-    require(len(data) <= MAX_BYTES, "プロジェクトが大きすぎます")
+    return load_with_revision(path)[0]
+
+
+def load_with_revision(path):
+    """Keep the revision tied to the data actually read, even across a concurrent save."""
+    data, revision = _project_snapshot(path)
     try:
         raw = json.loads(data.decode("utf-8"), object_pairs_hook=_unique)
+        _read_version(raw)
         p = _record(
             Project,
             raw,
@@ -279,6 +413,7 @@ def load(path):
             ),
         )
         validate(p)  # Missing or detached sources open as "missing" and can be relinked.
-        return p
+        unchanged(revision.stat, local(path).stat())
+        return p, revision
     except (TypeError, RecursionError, UnicodeError, json.JSONDecodeError) as e:
         raise ValueError("プロジェクトのデータが不正です") from e

@@ -155,14 +155,22 @@ GLOW_STEPS = 8
 GLOW_ALPHA = 40
 
 
-def _caption(q, c):
+def _caption(q, c, shown=None):
+    """Draw the caption centred on the origin. `shown` keeps only that many leading characters,
+    each in the place it has in the whole text, so a typed caption never shifts sideways."""
     font = fonts.caption_font(c.font, c.size)
     metrics = QFontMetricsF(font)
     text = QPainterPath()
+    whole = QPainterPath()
     lines = c.text.split("\n")
     y = -len(lines) * metrics.height() / 2 + metrics.ascent()
+    left = len(c.text) if shown is None else shown
     for line in lines:
-        text.addText(-metrics.horizontalAdvance(line) / 2, y, font, line)
+        x = -metrics.horizontalAdvance(line) / 2
+        whole.addText(x, y, font, line)
+        if left > 0:
+            text.addText(x, y, font, line[:left])
+        left -= len(line)
         y += metrics.height()
 
     def pen(color, width):
@@ -175,7 +183,8 @@ def _caption(q, c):
         pad = c.size / 5
         band = QColor(c.box_color)
         band.setAlpha(175)
-        q.fillRect(text.boundingRect().adjusted(-pad, -pad, pad, pad), band)
+        # The band keeps the size of the whole caption while letters are typed.
+        q.fillRect(whole.boundingRect().adjusted(-pad, -pad, pad, pad), band)
     if c.glow:
         light = QColor(c.glow_color)
         light.setAlpha(GLOW_ALPHA)
@@ -222,6 +231,48 @@ def _ease(t):
     return t * t * (3 - 2 * t)
 
 
+def _back(t):
+    """Ease out with a small overshoot, so a caption pops slightly past full size."""
+    u = t - 1
+    return 1 + 2.70158 * u**3 + 1.70158 * u**2
+
+
+def motion(c, n):
+    """How a caption looks at local frame n while it enters or leaves.
+
+    Returns (phase, kind, t): phase "in" or "out", t from just above 0 to 1, where 1 is fully
+    shown. Outside the motion, or with none set, returns None. If entrance and exit together
+    are longer than the clip, each gets half of it.
+    """
+    if c.asset is not None:
+        return None
+    frames = c.text_frames
+    if c.text_in and c.text_out:
+        frames = min(frames, c.length / 2)
+    frames = min(frames, c.length)
+    if c.text_in and n < frames:
+        return "in", c.text_in, (n + 1) / frames
+    if c.text_out and c.length - n <= frames:
+        return "out", c.text_out, (c.length - n) / frames
+    return None
+
+
+def _letters(c):
+    return len(c.text) - c.text.count("\n")
+
+
+def _typed(c, t):
+    """Leading characters of the text (newlines included) that show at progress t."""
+    want = min(_letters(c), max(1, round(t * _letters(c) + 0.4999)))
+    count = 0
+    for i, ch in enumerate(c.text):
+        if ch != "\n":
+            count += 1
+            if count == want:
+                return i + 1
+    return len(c.text)
+
+
 DIPS = {"dip_black": "#000000", "dip_white": "#ffffff"}
 # Wipes: the way the edge travels. Slides: where the incoming shot starts, in frame sizes.
 WIPES = {
@@ -249,6 +300,23 @@ def _paint(q, p, c, n, image):
     scale = k.scale
     dx = dy = 0.0
     move = portraits.movement(c.portrait, n, p.height)
+    shown = None
+    moving = motion(c, n)
+    if moving:
+        phase, style, m = moving
+        lift = c.size * k.scale
+        if style == "typewriter":
+            shown = _typed(c, m)
+        elif style == "fade":
+            opacity *= _ease(m)
+            # Drifts up into place, and on out keeps drifting up as it fades.
+            dy += (1 - _ease(m)) * lift * (0.3 if phase == "in" else -0.3)
+        elif style == "pop":
+            scale *= max(0.01, 0.3 + 0.7 * _back(m))
+            opacity *= min(1.0, 3 * m)
+        elif style == "rise":
+            opacity *= _ease(m)
+            dy += (1 - _ease(m)) * lift * 1.2
     q.save()
     try:
         if kind in DIPS:
@@ -263,7 +331,8 @@ def _paint(q, p, c, n, image):
             q.setClipRect(QRectF(x, y, w * e if ux else w, h * e if uy else h))
         elif kind in SLIDES:
             ux, uy = SLIDES[kind]
-            dx, dy = ux * p.width * (1 - e), uy * p.height * (1 - e)
+            dx += ux * p.width * (1 - e)
+            dy += uy * p.height * (1 - e)
         elif kind == "zoom_in":
             scale *= 0.6 + 0.4 * e
             opacity *= t
@@ -286,7 +355,7 @@ def _paint(q, p, c, n, image):
         q.scale(scale * move.grow, scale * move.grow)
         q.setOpacity(opacity)
         if image is None:
-            _caption(q, c)
+            _caption(q, c, shown)
         else:
             factor = (max if c.cover else min)(p.width / image.width(), p.height / image.height())
             w, h = image.width() * factor, image.height() * factor

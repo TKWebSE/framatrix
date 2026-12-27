@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import fonts
-from .model import TRANSITIONS, Key, pose, require, trim
+from .model import CAPTION_MOTIONS, TRANSITIONS, Key, pose, require, trim
 from .workbench_style import TOKENS
 
 
@@ -223,6 +223,8 @@ def combo(options, name):
             "font": "字幕のフォント",
             "captionPreset": "字幕のスタイル",
             "transition_kind": "切り替えの種類",
+            "text_in": "字幕の登場の動き",
+            "text_out": "字幕の退場の動き",
         }.get(name, name)
     )
     widget.addItems(options)
@@ -456,9 +458,16 @@ class Inspector(QWidget):
         put("光彩の色", "glow_color", widget=QLineEdit())
         put("背景", "box", widget=QCheckBox("帯を表示"))
         put("帯の色", "box_color", widget=QLineEdit())
+        for key, title in (("text_in", "登場"), ("text_out", "退場")):
+            moves = combo([], key)
+            for name, text in CAPTION_MOTIONS.items():
+                moves.addItem(text, name)
+            put(title, key, widget=moves)
+        put("動きの長さ  f", "text_frames", 1, 600)
         hint = label(
             "色は #RRGGBB。0 px の効果は描きません。スタイルは入力欄に値を入れるだけなので、"
-            "「変更を適用」で反映します。同梱フォントは SIL OFL 1.1 で商用の動画にも使えます。",
+            "「変更を適用」で反映します。登場と退場の動きは「動きの長さ」で速さを決めます。"
+            "同梱フォントは SIL OFL 1.1 で商用の動画にも使えます。",
             "hint",
         )
         hint.setWordWrap(True)

@@ -61,6 +61,15 @@ TRANSITIONS = {
     "iris": "円形に広がる",
 }
 
+# How a caption appears and leaves. "" keeps the plain cut of older files.
+CAPTION_MOTIONS = {
+    "": "なし",
+    "typewriter": "1文字ずつ",
+    "fade": "ふわっと",
+    "pop": "ポップ（弾む）",
+    "rise": "下から",
+}
+
 
 @dataclass
 class Clip:
@@ -108,6 +117,10 @@ class Clip:
     transition_kind: str = "dissolve"
     # Talking character picture (立ち絵), version 5 of the file format. None for every other clip.
     portrait: Portrait | None = None
+    # Version 6. Caption entrance and exit, and how many frames each takes.
+    text_in: str = ""
+    text_out: str = ""
+    text_frames: int = 12
 
     @property
     def end(self):
@@ -326,6 +339,10 @@ def validate(p):
                 type(c.transition_kind) is str and c.transition_kind in TRANSITIONS,
                 "切り替えの種類が見つかりません",
             )
+            for v in (c.text_in, c.text_out):
+                require(type(v) is str and v in CAPTION_MOTIONS, "字幕の動きが見つかりません")
+                require(not v or c.asset is None, "字幕の動きは字幕クリップにだけ付けられます")
+            number(c.text_frames, 1, 600, True, "動きの長さ", " f")
             number(c.size, 6, 600, True, "文字サイズ")
             number(c.outline, 0, 40, True, "縁取り")
             number(c.shadow, 0, 40, True, "影の距離")
@@ -414,7 +431,10 @@ def trim(c, left, right, fps):
 
 def split(c, local_frame, fps):
     number(local_frame, 1, c.length - 1, True, "分割位置（クリップ先頭からのフレーム）", " f")
-    return trim(c, 0, c.length - local_frame, fps), trim(c, local_frame, 0, fps)
+    head, tail = trim(c, 0, c.length - local_frame, fps), trim(c, local_frame, 0, fps)
+    # A caption enters once and leaves once, not again at the cut.
+    head.text_out = tail.text_in = ""
+    return head, tail
 
 
 def retime(p, fps):
@@ -429,6 +449,7 @@ def retime(p, fps):
             c.start, c.length = new_start, length
             for attr in ("fade_in", "fade_out", "transition"):
                 setattr(c, attr, min(length, round(getattr(c, attr) * ratio)))
+            c.text_frames = min(600, max(1, round(c.text_frames * ratio)))
             mapped = {}
             for key in c.keys:
                 key.frame = min(length - 1, round(key.frame * ratio))

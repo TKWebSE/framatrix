@@ -204,15 +204,20 @@ class ArtReader:
         return result
 
 
-def group_art(engine, budget, uuid, keys):
+def group_art(engine, budget, uuid, keys, prefer=None):
     reader = ArtReader(engine, budget)
     query = urlencode({"speaker_uuid": uuid, "resource_format": "url"})
     try:
         raw = reader.request("/speaker_info?" + query)
-        return images(voicevox.decode(raw), keys, budget.deadline, reader.load)
+        info = voicevox.decode(raw)
+        # Initial URL-mode lookup only needs the first style. Old base64
+        # replies already contain the artwork, so retain it without extra GETs.
+        if prefer in keys and isinstance(info, dict) and resource_path(info.get("portrait")):
+            keys = {prefer}
+        return images(info, keys, budget.deadline, reader.load)
     except voicevox.VoiceError:
         engine.checkpoint()
-        return {}
+        return {key: (None, None) for key in keys}
 
 
 def catalog(engine, report=lambda _: None, max_groups=None):
@@ -238,31 +243,41 @@ def catalog(engine, report=lambda _: None, max_groups=None):
         }
         keys = set(sorted(keys)[:remaining])
         if keys:
-            jobs.append((uuid, keys))
+            jobs.append(
+                (
+                    uuid,
+                    keys,
+                    next(
+                        s["id"] for s in speaker["styles"] if type(s.get("id")) is int and s["id"] in keys
+                    ),
+                )
+            )
             remaining -= len(keys)
         if not remaining:
             break
-    uuids = {key: uuid for uuid, keys in jobs for key in keys}
+    uuids = {key: uuid for uuid, keys, _ in jobs for key in keys}
     if max_groups is not None:
         jobs = jobs[:max_groups]
-    prefetched = {key for _, keys in jobs for key in keys}
     if jobs:
         budget = ArtBudget(monotonic() + ART_SECONDS)
         # Share only the cancellation flag, never a socket. In-flight children
         # have at most ART_REQUEST_SECONDS left after explicit cancellation.
         with ThreadPoolExecutor(max_workers=min(ART_WORKERS, len(jobs))) as pool:
             futures = []
-            for uuid, keys in jobs:
+            for uuid, keys, first in jobs:
                 child = voicevox.Engine()
                 child.stopped = engine.stopped
-                futures.append(pool.submit(group_art, child, budget, uuid, keys))
+                if max_groups is None:
+                    futures.append(pool.submit(group_art, child, budget, uuid, keys))
+                else:
+                    futures.append(pool.submit(group_art, child, budget, uuid, keys, first))
             for done, future in enumerate(as_completed(futures), 1):
                 engine.checkpoint()
                 art.update(future.result())
                 report(done * 100 // len(jobs))
     engine.checkpoint()
     return [
-        VoiceChoice(who, style, key, *art.get(key, (None, None)), uuids.get(key), key in prefetched)
+        VoiceChoice(who, style, key, *art.get(key, (None, None)), uuids.get(key), key in art)
         for who, style, key in choices
     ]
 

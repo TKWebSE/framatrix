@@ -247,3 +247,23 @@ def test_shared_art_budget_reserves_and_releases(monkeypatch):
         budget.reserve(1)
     budget.release(40)
     assert budget.reserve(50) == 40
+
+
+def test_initial_url_preloads_only_representative_style(monkeypatch):
+    import json
+
+    portrait = "http://127.0.0.1:50021/_resources/" + "a" * 64
+    one = "http://127.0.0.1:50021/_resources/" + "b" * 64
+    two = "http://127.0.0.1:50021/_resources/" + "c" * 64
+    calls = []
+    info = {"portrait": portrait, "style_infos": [{"id": 3, "icon": one}, {"id": 1, "icon": two}]}
+    monkeypatch.setattr(voice_art.ArtReader, "request", lambda *_: json.dumps(info).encode())
+    monkeypatch.setattr(voice_art.ArtReader, "load", lambda _, value, size: calls.append(value))
+    result = voice_art.group_art(
+        voicevox.Engine(),
+        voice_art.ArtBudget(float("inf")),
+        "51a95de5-0334-4c4a-97b8-b7515abb723c",
+        {1, 3},
+        3,
+    )
+    assert set(result) == {3} and portrait in calls and one in calls and two not in calls

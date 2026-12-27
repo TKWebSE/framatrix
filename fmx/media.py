@@ -15,7 +15,7 @@ FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def executable(name):
-    require(name in ("ffmpeg", "ffprobe"))
+    require(name in ("ffmpeg", "ffprobe", "whisper-cli"))
     filename = name + (".exe" if os.name == "nt" else "")
     links = []
     for directory in os.environ.get("PATH", "").split(os.pathsep):

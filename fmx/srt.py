@@ -80,9 +80,9 @@ def read(path, project):
         return parse(source.read(MAX_BYTES + 1), project)
 
 
-def insert(project, clips):
+def insert(project, clips, name="SRT 字幕"):
     require(len(project.tracks) < 256, "トラック数の上限に達しています。")
-    project.tracks.insert(0, Track("subtitle", "SRT 字幕", clips))
+    project.tracks.insert(0, Track("subtitle", name, clips))
     storage.project_bytes(project)  # Reject an unsavable edit inside History.apply.
 
 

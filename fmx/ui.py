@@ -91,6 +91,10 @@ class MainWindow(QMainWindow):
         self.found = {}  # Source path -> usable, so edits do not re-check every file.
         self.cache = TemporaryDirectory(prefix="framatrix-", ignore_cleanup_errors=True)
         self.proxy = None
+        self.still_renderer = render.StillRenderer()
+        self.still_idle = QTimer(self)
+        self.still_idle.setSingleShot(True)
+        self.still_idle.timeout.connect(self.still_renderer.close)
         self.player = QMediaPlayer(self)
         self.sink = QVideoSink(self)
         self.audio = QAudioOutput(self)
@@ -672,10 +676,13 @@ class MainWindow(QMainWindow):
         if n >= p.duration:
             self.screen.display(QImage())
             return
-        self.launch("静止画", lambda stop, report: render.frame(p, n, w, stop))
+        self.launch("静止画", lambda stop, report: self.still_renderer.frame(p, n, w, stop))
 
     def invalidate(self):
         self.timer.stop()
+        self.still_idle.stop()
+        if not self.job:
+            self.still_renderer.close()
         self.pending = None
         if self.job:
             self.job.stop.set()
@@ -776,6 +783,7 @@ class MainWindow(QMainWindow):
 
     def launch(self, kind, action):
         self.timer.stop()
+        self.still_idle.stop()
         if self.job and self.job.kind != "静止画":
             return
         self.busy(kind)
@@ -786,6 +794,8 @@ class MainWindow(QMainWindow):
             self.pending = kind, action
             self.job.stop.set()
             return
+        if kind != "静止画":
+            self.still_renderer.close()
         self.job = Worker(kind, action)
         self.job.percent.connect(self.progress.setValue)
         self.job.finished.connect(self.finished)
@@ -803,6 +813,11 @@ class MainWindow(QMainWindow):
         job.deleteLater()
         if self.closing:
             return self.close()
+        if job.kind == "静止画":
+            if job.stop.is_set() or job.error:
+                self.still_renderer.close()
+            else:
+                self.still_idle.start(self.still_renderer.idle_seconds * 1000)
         if self.pending:
             request, self.pending = self.pending, None
             return self.launch(*request)

@@ -5,7 +5,7 @@ from pathlib import Path
 from time import monotonic, sleep
 
 import pytest
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QPoint, Qt, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QAbstractButton,
@@ -82,6 +82,24 @@ def choose(monkeypatch, method, path):
     monkeypatch.setattr(QFileDialog, method, lambda *a, **kw: (selection, ""))
 
 
+def new_project(w, option="wideVideo"):
+    chosen = []
+
+    def decide():
+        dialog = QApplication.activeModalWidget()
+        if dialog is not None:
+            target = dialog.findChild(QAbstractButton, option)
+            if target and target.isVisible():
+                chosen.append(option)
+                QTest.mouseClick(target, Qt.MouseButton.LeftButton)
+            else:
+                dialog.reject()
+
+    QTimer.singleShot(0, decide)
+    click(w, "newProject")
+    assert chosen == [option]
+
+
 def import_image(w, monkeypatch, still):
     choose(monkeypatch, "getOpenFileNames", still)
     click(w, "importMedia")
@@ -117,7 +135,7 @@ def test_ui_edit_reopen_and_render(window, dialogs, monkeypatch, tmp_path, still
     choose(monkeypatch, "getSaveFileName", path)
     click(w, "saveAs")
     assert path.exists()
-    click(w, "newProject")
+    new_project(w)
     assert w.project.duration == 0
     choose(monkeypatch, "getOpenFileName", path)
     click(w, "openProject")
@@ -146,7 +164,7 @@ def test_ui_relink(window, monkeypatch, still, tmp_path):
     path = tmp_path / "リンク.fmx"
     choose(monkeypatch, "getSaveFileName", path)
     click(w, "saveAs")
-    click(w, "newProject")
+    new_project(w)
     renamed = still.rename(tmp_path / "新しい名前.png")
     choose(monkeypatch, "getOpenFileName", path)
     click(w, "openProject")
@@ -204,7 +222,7 @@ def test_ui_invalid_media_overwrite_refusal_and_cancel(window, dialogs, monkeypa
     assert w.job is not None
     click(w, "cancelJob")
     assert not new.exists() and same.read_bytes() == b"preserve"
-    click(w, "newProject")
+    new_project(w)
     assert w.project.duration == 0
 
 
@@ -439,3 +457,98 @@ def test_edits_do_not_recheck_every_source(window, monkeypatch, still):
     still.rename(still.with_name("移動した.png"))
     window.list_assets(recheck=True)  # As when the window becomes active again.
     assert checks and "欠損" in window.findChild(QListWidget, "assets").item(0).text()
+
+
+@pytest.mark.parametrize(
+    ("option", "mode", "width", "height"),
+    [("wideVideo", "通常の横動画  16:9", 1920, 1080), ("shortVideo", "ショート動画  9:16", 1080, 1920)],
+)
+def test_new_project_mode_save_reopen_and_mp4(window, monkeypatch, tmp_path, option, mode, width, height):
+    w = window
+    new_project(w, option)
+    assert (w.project.width, w.project.height, w.project.fps) == (width, height, 30)
+    assert w.mode.text() == mode and w.mode.isVisible()
+    click(w, "addText")
+    w.inspector.controls["length"].setValue(6)
+    click(w, "applyClip")
+    assert (w.screen.image.width(), w.screen.image.height()) == (width // 3, height // 3)
+    path = tmp_path / "動画.fmx"
+    choose(monkeypatch, "getSaveFileName", path)
+    click(w, "saveAs")
+    saved = deepcopy(w.project)
+    new_project(w, "wideVideo" if option == "shortVideo" else "shortVideo")
+    assert w.mode.text() != mode
+    choose(monkeypatch, "getOpenFileName", path)
+    click(w, "openProject")
+    assert w.mode.text() == mode and w.project == saved and w.project.version == 1
+    out = tmp_path / "動画.mp4"
+    choose(monkeypatch, "getSaveFileName", out)
+    click(w, "exportVideo")
+    video, _ = probe(out)
+    assert (video["width"], video["height"]) == (width, height)
+    assert video["avg_frame_rate"] == "30/1" and int(video["nb_frames"]) == 6
+
+
+def test_new_project_cancel_and_keep_changes(window, monkeypatch):
+    w = window
+    click(w, "addText")
+    previous = w.project
+    prompts = []
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *args: prompts.append(args[2]) or QMessageBox.StandardButton.No
+    )
+    new_project(w, "cancelMode")
+    assert w.project is previous and w.history.past and not prompts
+    new_project(w, "shortVideo")
+    assert w.project is previous and w.current.text and len(prompts) == 1
+    click(w, "undo")
+    assert w.project.duration == 0
+
+
+def test_mode_tracks_custom_settings_and_history(window):
+    w = window
+    new_project(w, "shortVideo")
+    click(w, "addText")
+    for combo, value, mode in (
+        (w.fps, "24", "ショート動画  9:16"),
+        (w.sizes, "720 × 1280", "ショート動画  9:16"),
+        (w.sizes, "720 × 720", "正方形  1:1"),
+        (w.sizes, "1280 × 720", "通常の横動画  16:9"),
+    ):
+        combo.setCurrentText(value)
+        combo.activated.emit(combo.currentIndex())
+        settle(w)
+        assert w.mode.text() == mode and w.project.fps == 24 and w.project.duration == 72
+    click(w, "undo")
+    assert "正方形" in w.mode.text()
+    click(w, "redo")
+    assert "横動画" in w.mode.text()
+
+
+def test_short_duration_is_advisory_even_for_export(window, monkeypatch, tmp_path):
+    from fmx.model import Clip, Project
+
+    w = window
+    # Use a small, valid saved project to exercise the entire three-minute export.
+    p = Project(width=90, height=160, fps=1)
+    p.tracks[0].clips.append(Clip(text="旅", size=12, length=180))
+    w.replace(p)
+    w.select(0, 0)
+    assert not w.short_notice.isVisible()
+    w.inspector.controls["length"].setValue(181)
+    click(w, "applyClip")
+    assert w.short_notice.isVisible() and "3分" in w.short_notice.text()
+    click(w, "undo")
+    assert not w.short_notice.isVisible()
+    click(w, "redo")
+    assert w.short_notice.isVisible()
+    out = tmp_path / "3分超.mp4"
+    choose(monkeypatch, "getSaveFileName", out)
+    click(w, "exportVideo")
+    video, _ = probe(out)
+    assert int(video["nb_frames"]) == 181 and float(video["duration"]) == 181
+    assert w.project.duration == 181 and w.short_notice.isVisible()
+    w.sizes.setCurrentText("1280 × 720")
+    w.sizes.activated.emit(w.sizes.currentIndex())
+    settle(w)
+    assert w.project.duration == 181 and not w.short_notice.isVisible()

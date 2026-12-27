@@ -328,7 +328,7 @@ def generate(engine, project, frame, lane, text, style_id, filename, credit=None
         trial.apply(place)
         engine.checkpoint()
         with storage.output(project, path, ".wav", False) as partial:
-            with partial.open("xb") as out:
+            with storage.scratch_writer(partial) as out:
                 out.write(wav)
                 out.flush()
                 os.fsync(out.fileno())

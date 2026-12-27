@@ -1,10 +1,12 @@
 """Local paths, strict project schema and transactional writes."""
 
+import contextvars
 import errno
 import hashlib
 import json
 import os
-import shutil
+import secrets
+import stat
 import time
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, fields
@@ -94,7 +96,7 @@ def image_digest(path, snapshot=None):
         data = stream.read(limit + 1)
     require(0 < len(data) <= limit, "画像のサイズが不正です。")
     if snapshot is not None:
-        with local(snapshot).open("xb") as out:
+        with scratch_writer(local(snapshot)) as out:
             out.write(data)
     return hashlib.sha256(data).hexdigest()
 
@@ -139,17 +141,59 @@ def unchanged(before, now):
     )
 
 
+# Jobs may nest (e.g. image and video) or run in separate workers.
+_active_files = contextvars.ContextVar("scratch_files", default=None)
+_leftovers = {}
+
+
+@contextmanager
+def scratch_writer(path):
+    """Register only files successfully created by this writer."""
+    initial = None
+    try:
+        with path.open("xb") as stream:
+            initial = os.fstat(stream.fileno())
+            yield stream
+    finally:
+        # Windows finalizes modification times on close.
+        if initial is not None:
+            _record_temporary(path, initial)
+
+
+def _record_temporary(path, initial=None, external=False):
+    files = _active_files.get()
+    if files is None:
+        return
+    try:
+        info = path.lstat()
+    except OSError:
+        return
+    if stat.S_ISREG(info.st_mode) and (initial is None or os.path.samestat(initial, info)):
+        files[path] = info
+        if external:
+            files.external.add(path)
+
+
+class _Created(dict):
+    """Files this job created. `external` ones were written by a child process."""
+
+    def __init__(self):
+        super().__init__()
+        self.external = set()
+
+
 @contextmanager
 def _scratch(parent):
     folder = Path(mkdtemp(dir=parent, prefix=".fmx-"))
+    owner = folder.lstat()
     _hide(folder)
+    created = _Created()
+    token = _active_files.set(created)
     try:
         yield folder
     finally:
-        _remove(folder)
-
-
-_leftovers = set()
+        _active_files.reset(token)
+        _remove(folder, owner, created)
 
 
 def _hide(folder):
@@ -163,31 +207,88 @@ def _hide(folder):
             pass
 
 
-def sweep():
-    """Retry scratch folders that were still locked. Returns the ones that remain."""
-    for folder in list(_leftovers):
-        shutil.rmtree(folder, ignore_errors=True)
-        if not folder.exists():
-            _leftovers.discard(folder)
+def _owned(folder, owner):
+    return not linked(folder) and os.path.samestat(owner, folder.lstat())
+
+
+def _same(before, now):
+    return (
+        os.path.samestat(before, now)
+        and before.st_size == now.st_size
+        and before.st_mtime_ns == now.st_mtime_ns
+        and before.st_ctime_ns == now.st_ctime_ns
+    )
+
+
+def _clean(folder, owner, files, settling=False):
+    """Delete recorded files that are still ours. True when none of ours is left.
+
+    A changed file or directory is no longer ours and is left alone. While the job
+    itself is ending (`settling`), a file written by its own FFmpeg may still grow on
+    Windows after the killed process was reaped, so that file is matched by identity
+    only. Later retries (`sweep`) compare against the state recorded at that point.
+    """
+    # Never enumerate again on retry.
+    if not _owned(folder, owner):
+        return True
+    external = getattr(files, "external", ())
+    for item, before in files.items():
+        if item.parent != folder:
+            continue
+        try:
+            now = item.lstat()
+        except FileNotFoundError:
+            continue
+        if settling and item in external and os.path.samestat(before, now):
+            files[item] = before = now
+        if _same(before, now) and _owned(folder, owner):
+            item.unlink()
+    if _owned(folder, owner):
+        try:
+            folder.rmdir()
+        except OSError as error:
+            if error.errno not in (errno.ENOTEMPTY, errno.EEXIST):
+                raise
+            # Windows can report an empty folder as not empty while a deletion is
+            # pending. Retry that; anything actually inside is not ours to remove.
+            return not (settling and next(folder.iterdir(), None) is None)
+    return True
+
+
+def sweep(project=None, destination=None):
+    """Retry only unchanged, unreferenced files recorded when the job ended."""
+    protected = {Path(a.path) for a in project.assets} if project else set()
+    if destination is not None:
+        protected.add(Path(destination))
+    for folder, (owner, files) in list(_leftovers.items()):
+        try:
+            if not protected.intersection(files):
+                _clean(folder, owner, files)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            continue
+        _leftovers.pop(folder, None)
     return sorted(_leftovers)
 
 
-def _remove(folder):
+def _remove(folder, owner, files):
     # Windows keeps a file locked for a moment after a cancelled FFmpeg exits (or while
     # antivirus scans it). Retry, and never let cleanup hide the original error.
     for delay in (0.05, 0.1, 0.2, 0.4, 0.8, 1.6, 0):
         try:
-            shutil.rmtree(folder)
-            return
+            if _clean(folder, owner, files, settling=True):
+                return
         except FileNotFoundError:
             return
         except PermissionError:
-            if os.name != "nt" or not delay:
-                break
-            time.sleep(delay)
-    shutil.rmtree(folder, ignore_errors=True)
-    if folder.exists():
-        _leftovers.add(folder)  # Retried before the next write and when the app closes.
+            pass
+        except OSError:
+            break
+        if os.name != "nt" or not delay:
+            break
+        time.sleep(delay)
+    _leftovers[folder] = owner, files  # Retried before the next write and when the app closes.
 
 
 @dataclass(frozen=True)
@@ -241,8 +342,8 @@ def _project_lock(path, before):
 
 @contextmanager
 def output(project, path, extension, overwrite):
-    sweep()
     path = _destination(project, path, extension)
+    sweep(project, path)
     before = None
     revision = overwrite if isinstance(overwrite, ProjectRevision) else None
     if revision:
@@ -257,8 +358,14 @@ def output(project, path, extension, overwrite):
     elif revision:
         raise ValueError("保存先が移動または削除されました。別名で保存してください")
     with _scratch(path.parent) as folder:
-        partial = folder / ("result" + extension)
-        yield partial
+        # FFmpeg opens its own output with -n. Give it a private, unique target.
+        name = secrets.token_hex(8) if extension == ".mp4" else "result"
+        partial = folder / (name + extension)
+        try:
+            yield partial
+        finally:
+            if extension == ".mp4":
+                _record_temporary(partial, external=True)
         _destination(project, path, extension)
         if before is not None and extension == ".fmx":
             with _project_lock(path, before):
@@ -282,6 +389,10 @@ def output(project, path, extension, overwrite):
 def _create(partial, path):
     try:
         os.link(partial, path)  # Atomic create-if-absent.
+        # Creating the hard link changes ctime on POSIX.
+        files = _active_files.get()
+        if files and partial in files:
+            _record_temporary(partial, files[partial])
         return
     except FileExistsError:
         raise
@@ -347,7 +458,7 @@ def project_bytes(project):
 def save(project, path, overwrite=False):
     data = project_bytes(project)
     with output(project, path, ".fmx", overwrite) as partial:
-        with partial.open("xb") as f:
+        with scratch_writer(partial) as f:
             f.write(data)
             f.flush()
             os.fsync(f.fileno())

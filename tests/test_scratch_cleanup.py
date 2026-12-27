@@ -92,3 +92,58 @@ def test_unregistered_frame_before_initial_cleanup_is_not_owned(tmp_path, monkey
 
 def locked(path):
     raise PermissionError("locked")
+
+
+def test_own_ffmpeg_output_that_grows_after_cancel_is_removed(tmp_path, monkeypatch):
+    # On Windows a killed FFmpeg's output can still grow after the process was reaped.
+    with (
+        pytest.raises(RuntimeError),
+        storage.output(Project(), tmp_path / "out.mp4", ".mp4", False) as partial,
+    ):
+        partial.write_bytes(b"x" * 48)  # Stands in for FFmpeg's own -n output.
+        folder = partial.parent
+        real = storage._record_temporary
+
+        def record_then_grow(path, initial=None, external=False):
+            real(path, initial, external)
+            with path.open("ab") as late:
+                late.write(b"y" * 900)
+
+        monkeypatch.setattr(storage, "_record_temporary", record_then_grow)
+        raise RuntimeError("cancelled")
+    assert not folder.exists()
+    assert storage.sweep() == []
+
+
+def test_edited_ffmpeg_output_in_leftover_is_kept(tmp_path, monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", locked)
+        patch.setattr(storage.time, "sleep", lambda _: None)
+        with storage.output(Project(), tmp_path / "out.mp4", ".mp4", False) as partial:
+            partial.write_bytes(b"partial")
+            folder = partial.parent
+        assert storage.sweep() == [folder]
+    with partial.open("ab") as edit:
+        edit.write(b" and the user's own edit")
+    assert storage.sweep() == []
+    assert partial.read_bytes() == b"partial and the user's own edit"
+
+
+def test_pending_delete_folder_is_retried(tmp_path, monkeypatch):
+    real = Path.rmdir
+    calls = []
+
+    def pending(path):
+        calls.append(path)
+        if len(calls) == 1:
+            raise OSError(storage.errno.ENOTEMPTY, "directory not empty")
+        real(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rmdir", pending)
+        patch.setattr(storage.time, "sleep", lambda _: None)
+        with storage._scratch(tmp_path) as folder:
+            with storage.scratch_writer(folder / "frame-01.png") as stream:
+                stream.write(b"temporary")
+        storage.sweep()
+    assert not folder.exists()

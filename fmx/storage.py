@@ -160,7 +160,7 @@ def scratch_writer(path):
             _record_temporary(path, initial)
 
 
-def _record_temporary(path, initial=None):
+def _record_temporary(path, initial=None, external=False):
     files = _active_files.get()
     if files is None:
         return
@@ -170,6 +170,16 @@ def _record_temporary(path, initial=None):
         return
     if stat.S_ISREG(info.st_mode) and (initial is None or os.path.samestat(initial, info)):
         files[path] = info
+        if external:
+            files.external.add(path)
+
+
+class _Created(dict):
+    """Files this job created. `external` ones were written by a child process."""
+
+    def __init__(self):
+        super().__init__()
+        self.external = set()
 
 
 @contextmanager
@@ -177,7 +187,7 @@ def _scratch(parent):
     folder = Path(mkdtemp(dir=parent, prefix=".fmx-"))
     owner = folder.lstat()
     _hide(folder)
-    created = {}
+    created = _Created()
     token = _active_files.set(created)
     try:
         yield folder
@@ -201,10 +211,27 @@ def _owned(folder, owner):
     return not linked(folder) and os.path.samestat(owner, folder.lstat())
 
 
-def _clean(folder, owner, files):
-    # Never enumerate again on retry. A changed file or directory is no longer ours.
+def _same(before, now):
+    return (
+        os.path.samestat(before, now)
+        and before.st_size == now.st_size
+        and before.st_mtime_ns == now.st_mtime_ns
+        and before.st_ctime_ns == now.st_ctime_ns
+    )
+
+
+def _clean(folder, owner, files, settling=False):
+    """Delete recorded files that are still ours. True when none of ours is left.
+
+    A changed file or directory is no longer ours and is left alone. While the job
+    itself is ending (`settling`), a file written by its own FFmpeg may still grow on
+    Windows after the killed process was reaped, so that file is matched by identity
+    only. Later retries (`sweep`) compare against the state recorded at that point.
+    """
+    # Never enumerate again on retry.
     if not _owned(folder, owner):
-        return
+        return True
+    external = getattr(files, "external", ())
     for item, before in files.items():
         if item.parent != folder:
             continue
@@ -212,13 +239,9 @@ def _clean(folder, owner, files):
             now = item.lstat()
         except FileNotFoundError:
             continue
-        if (
-            os.path.samestat(before, now)
-            and before.st_size == now.st_size
-            and before.st_mtime_ns == now.st_mtime_ns
-            and before.st_ctime_ns == now.st_ctime_ns
-            and _owned(folder, owner)
-        ):
+        if settling and item in external and os.path.samestat(before, now):
+            files[item] = before = now
+        if _same(before, now) and _owned(folder, owner):
             item.unlink()
     if _owned(folder, owner):
         try:
@@ -226,6 +249,10 @@ def _clean(folder, owner, files):
         except OSError as error:
             if error.errno not in (errno.ENOTEMPTY, errno.EEXIST):
                 raise
+            # Windows can report an empty folder as not empty while a deletion is
+            # pending. Retry that; anything actually inside is not ours to remove.
+            return not (settling and next(folder.iterdir(), None) is None)
+    return True
 
 
 def sweep(project=None, destination=None):
@@ -246,19 +273,22 @@ def sweep(project=None, destination=None):
 
 
 def _remove(folder, owner, files):
+    # Windows keeps a file locked for a moment after a cancelled FFmpeg exits (or while
+    # antivirus scans it). Retry, and never let cleanup hide the original error.
     for delay in (0.05, 0.1, 0.2, 0.4, 0.8, 1.6, 0):
         try:
-            _clean(folder, owner, files)
-            return
+            if _clean(folder, owner, files, settling=True):
+                return
         except FileNotFoundError:
             return
         except PermissionError:
-            if os.name != "nt" or not delay:
-                break
-            time.sleep(delay)
+            pass
         except OSError:
             break
-    _leftovers[folder] = owner, files
+        if os.name != "nt" or not delay:
+            break
+        time.sleep(delay)
+    _leftovers[folder] = owner, files  # Retried before the next write and when the app closes.
 
 
 @dataclass(frozen=True)
@@ -335,7 +365,7 @@ def output(project, path, extension, overwrite):
             yield partial
         finally:
             if extension == ".mp4":
-                _record_temporary(partial)
+                _record_temporary(partial, external=True)
         _destination(project, path, extension)
         if before is not None and extension == ".fmx":
             with _project_lock(path, before):

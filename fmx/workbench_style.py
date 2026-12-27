@@ -42,7 +42,32 @@ TOKENS = {
     "header": "#24272C",
     "preview": "#0C0D0F",
     "progress": "#266B5B",
+    # Dark glass: a faint top sheen, a lit top edge and a shaded bottom edge give
+    # thickness without transparency, blur or shaders (see DESIGN.md, 12/27).
+    "canvas_hi": "#15171A",
+    "canvas_lo": "#0D0E10",
+    "panel_hi": "#282C33",
+    "panel_lo": "#17191C",
+    "panel_edge": "#565E68",
+    "glass_hi": "#41474F",
+    "glass_lo": "#212429",
+    "edge_light": "#6C7480",
+    "edge_shade": "#0E1012",
+    "well_top": "#1C1F23",
+    "well_edge": "#3A3F46",
+    "hover_hi": "#515861",
+    "hover_lo": "#2C3036",
+    "press_top": "#181B1F",
+    "accent_hi": "#D2F8EB",
+    "accent_lo": "#86D1B8",
+    "accent_glint": "#E9FFF8",
+    "accent_hover_hi": "#E3FCF3",
+    "accent_tone_hi": "#30493F",
+    "accent_tone_lo": "#22372F",
 }
+
+# Clip sheen: QColor.lighter/darker factors for the top and bottom of each clip.
+GLASS_LIFT, GLASS_SHADE = 124, 114
 
 # Marker, tonal clip fill and border: the track name remains the semantic label.
 TRACK_STYLE = {
@@ -185,3 +210,91 @@ QSplitter::handle { background: $canvas; }
 QSplitter::handle:hover { background: $hover_edge; }
 QSplitter::handle:pressed { background: $accent_border; }
 """).substitute(TOKENS, **ICONS)
+
+# Layered after STYLE: same selectors win by order, so states keep their specificity.
+GLASS = Template("""
+QMainWindow, QDialog {
+  background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 $canvas_hi, stop:1 $canvas_lo);
+}
+QWidget#panel {
+  background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 $panel_hi, stop:0.16 $panel, stop:1 $panel_lo);
+  border-top-color: $panel_edge;
+}
+QPushButton, QComboBox {
+  background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+    stop:0 $glass_hi, stop:0.42 $control, stop:0.58 $control, stop:1 $glass_lo);
+  border-top-color: $edge_light; border-bottom-color: $edge_shade;
+}
+QLineEdit, QSpinBox, QDoubleSpinBox, QPlainTextEdit {
+  background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 $well_top, stop:0.35 $control, stop:1 $control);
+  border-top-color: $edge_shade; border-bottom-color: $well_edge;
+}
+QPushButton:enabled:hover, QComboBox:enabled:hover {
+  background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+    stop:0 $hover_hi, stop:0.42 $hover, stop:0.58 $hover, stop:1 $hover_lo);
+  border-color: $hover_edge;
+}
+QPushButton:enabled:pressed, QComboBox:enabled:on {
+  background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 $press_top, stop:0.4 $control_press, stop:1 $control_press);
+}
+QPushButton#generateVoice:enabled, QPushButton#exportVideo:enabled, QPushButton#play:enabled {
+  background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+    stop:0 $accent_hi, stop:0.42 $accent, stop:0.58 $accent, stop:1 $accent_lo);
+  border-top-color: $accent_glint; border-bottom-color: $accent_press;
+}
+QPushButton#generateVoice:enabled:hover, QPushButton#exportVideo:enabled:hover,
+QPushButton#play:enabled:hover {
+  background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+    stop:0 $accent_hover_hi, stop:0.42 $accent_hover, stop:0.58 $accent_hover, stop:1 $accent);
+  border-color: $accent_hover; border-top-color: $accent_glint;
+}
+QPushButton#generateVoice:enabled:pressed, QPushButton#exportVideo:enabled:pressed,
+QPushButton#play:enabled:pressed {
+  background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 $accent_ink, stop:0.3 $accent_press, stop:1 $accent_press);
+}
+QPushButton#importMedia:enabled, QPushButton#applyClip:enabled {
+  background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+    stop:0 $accent_tone_hi, stop:0.5 $accent_tone, stop:1 $accent_tone_lo);
+  border-top-color: $accent; border-bottom-color: $edge_shade;
+}
+QPushButton#importMedia:enabled:pressed, QPushButton#applyClip:enabled:pressed {
+  background: $accent_tone_press; border-top-color: $edge_shade;
+}
+QCheckBox::indicator {
+  background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 $well_top, stop:1 $inset);
+}
+QCheckBox::indicator:checked {
+  background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 $accent_hi, stop:1 $accent);
+}
+QListWidget::item:selected {
+  background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 $accent_tone_hi, stop:1 $accent_tone);
+}
+QTabBar::tab:selected {
+  background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 transparent, stop:1 $accent_tone);
+}
+QSlider::groove:horizontal {
+  background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 $edge_shade, stop:1 $border);
+}
+QSlider::handle:horizontal {
+  background: qradialgradient(cx:0.5, cy:0.5, radius:0.6, fx:0.4, fy:0.3,
+    stop:0 $accent_glint, stop:0.45 $accent, stop:1 $accent_press);
+}
+QSlider::handle:horizontal:enabled:hover {
+  background: qradialgradient(cx:0.5, cy:0.5, radius:0.6, fx:0.4, fy:0.3,
+    stop:0 $accent_glint, stop:0.5 $accent_hover, stop:1 $accent);
+}
+QProgressBar::chunk {
+  background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 $accent_border, stop:1 $progress);
+}
+QScrollBar::handle {
+  background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 $hover_hi, stop:1 $pressed);
+}
+/* The keyboard focus ring stays on top of every glass edge, hovered or not. */
+QPushButton:enabled:focus, QComboBox:enabled:focus, QLineEdit:enabled:focus, QSpinBox:enabled:focus,
+QDoubleSpinBox:enabled:focus, QPlainTextEdit:enabled:focus { border: 1px solid $focus; }
+QPushButton#generateVoice:enabled:focus, QPushButton#exportVideo:enabled:focus, QPushButton#play:enabled:focus {
+  border-color: $accent_ink;
+}
+""").substitute(TOKENS)
+
+STYLE += GLASS

@@ -130,3 +130,24 @@ def test_editor_fits_a_small_800x650_window_with_every_feature(app):
     finally:
         window.close()
         app.processEvents()
+
+
+def test_glass_sheen_keeps_text_readable_and_is_applied():
+    from PySide6.QtGui import QColor
+
+    from fmx.workbench_style import GLASS, GLASS_LIFT, GLASS_SHADE, STYLE
+
+    # Every stop that text can sit on keeps the same contrast floor as the flat theme.
+    for stop in ["glass_hi", "glass_lo", "hover_hi", "hover_lo", "well_top"]:
+        assert contrast(T["text"], T[stop]) >= 4.5, stop
+    for stop in ["accent_hi", "accent_lo", "accent_hover_hi"]:
+        assert contrast(T["accent_ink"], T[stop]) >= 4.5, stop
+    for stop in ["accent_tone_hi", "accent_tone_lo"]:
+        assert contrast(T["accent"], T[stop]) >= 4.5, stop
+    for _, tone, _ in TRACK_STYLE.values():
+        lit = QColor(tone).lighter(GLASS_LIFT).name()
+        shaded = QColor(tone).darker(GLASS_SHADE).name()
+        assert contrast(T["text"], lit) >= 4.5 and contrast(T["text"], shaded) >= 4.5
+    # The glass layer only adds gradients and edges: no blur, opacity or shader rules.
+    assert STYLE.endswith(GLASS) and "qlineargradient" in GLASS
+    assert "opacity" not in GLASS and "blur" not in GLASS

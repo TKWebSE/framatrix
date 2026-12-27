@@ -241,7 +241,7 @@ def spin(name, low, high, step=1, digits=0):
 class Screen(QWidget):
     def __init__(self):
         super().__init__()
-        self.setMinimumSize(240, 128)
+        self.setMinimumSize(240, 120)
         self.setAccessibleName("映像プレビュー")
         self.setAccessibleDescription("現在の再生位置を表示")
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)

@@ -38,7 +38,7 @@ class Timeline(QAbstractScrollArea):
         self.hover = None
         self._hit_key = None
         self._hit_entries = ()
-        self.setMinimumHeight(166)
+        self.setMinimumHeight(150)  # Ruler and three track rows.
         self.setMouseTracking(True)
         self.setToolTip(
             "目盛りをクリックして移動。クリップ中央で移動、両端でトリム。左端の丸で表示・消音を切替。"

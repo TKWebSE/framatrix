@@ -119,9 +119,13 @@ def test_edited_ffmpeg_output_in_leftover_is_kept(tmp_path, monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(Path, "unlink", locked)
         patch.setattr(storage.time, "sleep", lambda _: None)
-        with storage.output(Project(), tmp_path / "out.mp4", ".mp4", False) as partial:
+        with (
+            pytest.raises(RuntimeError),
+            storage.output(Project(), tmp_path / "out.mp4", ".mp4", False) as partial,
+        ):
             partial.write_bytes(b"partial")
             folder = partial.parent
+            raise RuntimeError("cancelled")
         assert storage.sweep() == [folder]
     with partial.open("ab") as edit:
         edit.write(b" and the user's own edit")

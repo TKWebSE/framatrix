@@ -114,6 +114,8 @@ class MainWindow(QMainWindow):
         self.frame = 0
         self.manga_dialog = None
         self.voice_dialog = None
+        self.srt_dialog = None
+        self.whisper_model = None  # Model file chosen for automatic subtitles in this session.
         self.scene_dialog = None
         self.job = self.pending = None
         self.closing = False
@@ -384,7 +386,7 @@ class MainWindow(QMainWindow):
                 self.undo_btn,
                 self.redo_btn,
                 button("＋ 字幕", "addText", lambda: self.add(True)),
-                button("SRT", "srt", self.subtitles, "SRT 字幕の取り込み・書き出し"),
+                button("SRT", "srt", self.subtitles, "SRT 字幕の取り込み・書き出し・自動文字起こし"),
                 button("分割", "splitClip", self.cut),
                 button("削除", "deleteClip", self.delete_clip),
                 self.position,
@@ -841,7 +843,12 @@ class MainWindow(QMainWindow):
     def subtitles(self):
         self.autoplay = False
         self.player.pause()
-        SrtDialog(self).open()
+        dialog = self.srt_dialog = SrtDialog(self, Worker)
+        dialog.finished.connect(self.srt_finished)
+        dialog.open()
+
+    def srt_finished(self):
+        self.srt_dialog = None
 
     def cut(self):
         if not self.current:
@@ -1161,7 +1168,7 @@ class MainWindow(QMainWindow):
         self.close()
 
     def closeEvent(self, event):
-        dialog = self.manga_dialog or self.voice_dialog or self.scene_dialog
+        dialog = self.manga_dialog or self.voice_dialog or self.scene_dialog or self.srt_dialog
         if dialog is not None:
             job = dialog.job
             dialog.reject()  # Without a job this closes it, and the exit check below follows.

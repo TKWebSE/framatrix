@@ -319,6 +319,105 @@ def frame(project, index, width=None, cancel=None):
         return draw(index)
 
 
+class _StillCancel:
+    """A persistent decoder watches only the cancellation event of its current job."""
+
+    event = None
+
+    def is_set(self):
+        event = self.event
+        return event is not None and event.is_set()
+
+
+def _still_identity(p, index):
+    # Include active clip indices as well as a fresh identity check of every source.
+    # Even replacing a file with the same name and dimensions must drop the decoder.
+    signature = []
+    for lane, t in enumerate(p.tracks):
+        if t.muted:
+            continue
+        for slot, c in enumerate(t.clips):
+            if c.asset is not None and c.start <= index < c.end:
+                asset = p.assets[c.asset]
+                info = media.source(asset.path).stat()
+                signature.append(
+                    (
+                        lane,
+                        slot,
+                        asset.path,
+                        info.st_dev,
+                        info.st_ino,
+                        info.st_size,
+                        info.st_mtime_ns,
+                        info.st_ctime_ns,
+                    )
+                )
+    return tuple(signature)
+
+
+class StillRenderer:
+    """Window-owned, short-lived decoder session for consecutive paused frames.
+
+    Only the single still-frame worker calls frame(); the window closes the
+    session after the worker has stopped, on edit/close or after ten seconds idle.
+    Export and standalone frame() retain their independent rendering paths.
+    """
+
+    idle_seconds = 10
+
+    def __init__(self):
+        self.cancel = _StillCancel()
+        self.context = self.draw = self.project = self.identity = None
+        self.width = self.index = self.image = None
+        self.used = 0
+
+    def close(self):
+        context, self.context = self.context, None
+        self.draw = self.project = self.identity = None
+        self.width = self.index = self.image = None
+        if context is not None:
+            context.__exit__(None, None, None)
+
+    def frame(self, project, index, width=None, cancel=None):
+        self.cancel.event = cancel
+        try:
+            _check(cancel)
+            p = deepcopy(project)
+            validate(p)
+            identity = _still_identity(p, index)
+            _refresh(p, cancel, index)
+            number(index, 0, max(0, p.duration - 1), True, "表示位置", " f")
+            reuse = (
+                self.context is not None
+                and p == self.project
+                and width == self.width
+                and identity == self.identity
+                and index in (self.index, self.index + 1)
+                and time.monotonic() - self.used < self.idle_seconds
+            )
+            if not reuse:
+                self.close()
+                context = compositor(p, width, self.cancel)
+                self.draw = context.__enter__()
+                self.context = context
+                self.project, self.identity, self.width = p, identity, width
+            if not reuse or index != self.index:
+                self.image = self.draw(index)
+                self.index = index
+            _check(cancel)
+            require(
+                _still_identity(p, index) == identity,
+                "表示中に素材が変更されました。もう一度シークしてください",
+            )
+            self.used = time.monotonic()
+            return QImage(self.image)
+        except BaseException:
+            self.close()
+            raise
+        finally:
+            self.cancel.event = None
+
+
 def _sound(p):
     inputs, graph, pads = [], [], []
     samples = round(p.duration * 48000 / p.fps)

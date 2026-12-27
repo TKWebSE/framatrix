@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
 from . import demo, media, render, storage
 from .controls import Inspector, Screen, button, combo, label, row, spin
 from .model import KINDS, TITLES, Clip, History, Project, Track, require, resize, retime, split, trim
+from .preview import ProxyCache, source_identity
 from .style import STYLE
 from .timeline import Timeline, timecode
 
@@ -101,6 +102,8 @@ class MainWindow(QMainWindow):
         self.player.setAudioOutput(self.audio)
         self.player.setVideoSink(self.sink)
         self.autoplay = False
+        self.proxy_identity = None
+        self.preview_cache = ProxyCache(self.cache.name)
         self.player.mediaStatusChanged.connect(self.media_status)
         self.player.playbackStateChanged.connect(self.play_state)
         self.player.errorOccurred.connect(self.play_error)
@@ -351,6 +354,7 @@ class MainWindow(QMainWindow):
 
     def replace(self, p, path=None):
         revision = path.stat() if path else None
+        self.preview_cache.clear()
         self.history = History(p)
         self.path, self.saved = path, p
         self.file_revision = revision
@@ -696,6 +700,7 @@ class MainWindow(QMainWindow):
                 # A native decoder may hold the file until released. Retry on exit.
                 pass
             self.proxy = None
+            self.proxy_identity = None
 
     def media_status(self, status):
         if self.autoplay and status == QMediaPlayer.MediaStatus.LoadedMedia:
@@ -731,6 +736,14 @@ class MainWindow(QMainWindow):
         if self.job and self.job.kind == "静止画":
             self.job.stop.set()
             self.pending = None
+        if self.proxy:
+            try:
+                changed = not self.proxy.is_file() or (self.proxy_identity != source_identity(self.project))
+            except (ValueError, OSError) as error:
+                self.invalidate()
+                return self.warn(error)
+            if changed:
+                self.invalidate()
         if not self.proxy:
             path = Path(self.cache.name) / (uuid4().hex + ".mp4")
             p, w = self.project, self.prefix_width()
@@ -738,7 +751,7 @@ class MainWindow(QMainWindow):
                 "プレビュー生成",
                 lambda stop, report: (
                     path,
-                    render.render(p, path, cancel=stop, progress=report, crf=24, width=w),
+                    self.preview_cache.render(p, path, w, stop, report),
                 ),
             )
         else:
@@ -860,6 +873,8 @@ class MainWindow(QMainWindow):
                 self.message("再リンクしました")
         else:
             path, peak = job.result
+            if job.kind == "プレビュー生成":
+                peak, self.proxy_identity = peak
             self.peak.setText(f"ピーク   {peak:.1f} dBFS" if peak is not None else "ピーク   —")
             if job.kind == "プレビュー生成":
                 self.proxy = path

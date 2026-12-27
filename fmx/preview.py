@@ -1,0 +1,267 @@
+"""Private, bounded 10-second video proxy cache; audio is always mixed at full duration."""
+
+import hashlib
+import re
+import time
+from collections import OrderedDict
+from copy import deepcopy
+from pathlib import Path
+from uuid import uuid4
+
+from . import media, render, storage
+from .model import require, validate
+
+
+def _file_identity(path):
+    info = media.source(path).stat()
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def source_identity(p):
+    """Validate paths and capture all used media revisions, including audio."""
+    used = {c.asset for t in p.tracks if not t.muted for c in t.clips if c.asset is not None}
+    return tuple((i, p.assets[i].path, _file_identity(p.assets[i].path)) for i in sorted(used))
+
+
+def _key(p, w, start, end, identities):
+    layers = []
+    for track in reversed(p.tracks):
+        if track.muted:
+            continue
+        for c in track.clips:
+            if c.start < end and c.end > start:
+                asset = p.assets[c.asset] if c.asset is not None else None
+                if asset and asset.kind == "audio":
+                    continue
+                revision = identities[c.asset] if asset else None
+                layers.append((c, asset, revision))
+    value = repr((p.width, p.height, p.fps, p.background, w, start, end, layers))
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _segment(p, path, start, end, w, cancel, progress):
+    width, height = render.dimensions(p, w)
+    with storage.output(p, path, ".mp4", False) as partial:
+        encoder = render.Process(
+            [
+                "-nostats",
+                "-f",
+                "rawvideo",
+                "-pixel_format",
+                "bgra",
+                "-video_size",
+                f"{width}x{height}",
+                "-framerate",
+                str(p.fps),
+                "-i",
+                "pipe:0",
+                "-an",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                "-preset",
+                "ultrafast",
+                "-threads",
+                "3",
+                "-crf",
+                "24",
+                "-video_track_timescale",
+                str(p.fps * 1000),
+                "-n",
+                str(partial),
+            ],
+            cancel,
+            writing=True,
+        )
+        try:
+            with render.compositor(p, w, cancel) as draw:
+                for n in range(start, end):
+                    image = draw(n)
+                    encoder.active = time.monotonic()
+                    encoder.proc.stdin.write(image.constBits())
+                    progress(n + 1)
+            encoder.proc.stdin.close()
+            result = encoder.proc.wait()
+            render._check(cancel)
+            require(result == 0, "プレビュー映像の生成失敗 " + encoder.detail()[-500:])
+        except BrokenPipeError as exc:
+            render._check(cancel)
+            raise RuntimeError("プレビュー映像の生成失敗 " + encoder.detail()[-500:]) from exc
+        finally:
+            encoder.close()
+        stream = media.inspect(partial)["streams"]
+        require(
+            len(stream) == 1
+            and stream[0]["codec_name"] == "h264"
+            and int(stream[0]["nb_frames"]) == end - start,
+            "プレビュー用映像区間の長さを確認できませんでした",
+        )
+        render._check(cancel)
+
+
+def _join(p, path, manifest, w, cancel):
+    width, height = render.dimensions(p, w)
+    with storage.output(p, path, ".mp4", False) as partial:
+        encoder = render.Process(
+            [
+                "-nostats",
+                "-f",
+                "concat",
+                "-safe",
+                "1",
+                "-protocol_whitelist",
+                "file",
+                "-i",
+                str(manifest),
+                *render._sound(p),
+                "-c:v",
+                "copy",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+                "-movflags",
+                "+faststart",
+                "-n",
+                str(partial),
+            ],
+            cancel,
+        )
+        try:
+            result = encoder.proc.wait()
+            render._check(cancel)
+            require(result == 0, "プレビューの結合失敗 " + encoder.detail()[-500:])
+            peak = re.search(r"max_volume: ([-.\d]+) dB", encoder.detail())
+        finally:
+            encoder.close()
+        render._verify(partial, p, width, height)
+        render._check(cancel)
+    return float(peak.group(1)) if peak else None
+
+
+class ProxyCache:
+    """Only window-private filenames, never user-provided concat paths or expressions."""
+
+    seconds = 10
+    max_segments = 180
+    max_bytes = 512 * 1024 * 1024
+
+    def __init__(self, folder):
+        self.folder = Path(folder)
+        self.entries = OrderedDict()  # key -> (file, stat)
+        self.leftovers = set()
+
+    def _discard(self, path):
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            # Windows antivirus or a native reader may hold a temporary file.
+            self.leftovers.add(path)
+        else:
+            self.leftovers.discard(path)
+
+    def _sweep(self):
+        for path in tuple(self.leftovers):
+            self._discard(path)
+
+    def clear(self):
+        self._sweep()
+        for path, _ in self.entries.values():
+            self._discard(path)
+        self.entries.clear()
+
+    def _trim(self):
+        used = sum(info[2] for _, info in self.entries.values())
+        while len(self.entries) > self.max_segments or used > self.max_bytes:
+            _, (path, info) = self.entries.popitem(last=False)
+            used -= info[2]
+            self._discard(path)
+
+    def render(self, project, path, w, cancel=None, progress=None):
+        self._sweep()
+        p = deepcopy(project)
+        validate(p)
+        require(p.duration, "タイムラインにクリップがありません")
+        render._check(cancel)
+        before = source_identity(p)
+        render._refresh(p, cancel)
+        block = p.fps * self.seconds
+        # Avoid unbounded manifests/process launches on very long timelines.
+        if (p.duration + block - 1) // block > self.max_segments:
+            peak = render.render(p, path, cancel=cancel, progress=progress, crf=24, width=w)
+            try:
+                require(before == source_identity(p), "生成中に素材が変更されました")
+            except BaseException:
+                self._discard(path)
+                raise
+            return peak, before
+
+        encoders = media.run("ffmpeg", ["-encoders"])
+        require(
+            b" libx264 " in encoders and b" aac " in encoders,
+            "この FFmpeg では libx264 / AAC が利用できません",
+        )
+        identities = {i: (path, revision) for i, path, revision in before}
+        chosen, generated = [], {}
+        manifest = self.folder / (uuid4().hex + ".txt")
+        latest = -1
+        output_created = False
+
+        def report(n):
+            nonlocal latest
+            value = n * 95 // p.duration
+            if progress and value > latest:
+                latest = value
+                progress(value)
+
+        try:
+            for start in range(0, p.duration, block):
+                render._check(cancel)
+                end = min(start + block, p.duration)
+                key = _key(p, w, start, end, identities)
+                hit = self.entries.get(key)
+                if hit:
+                    try:
+                        if _file_identity(hit[0]) != hit[1]:
+                            hit = None
+                    except (OSError, ValueError):
+                        hit = None
+                if hit is None:
+                    part = self.folder / ("part-" + uuid4().hex + ".mp4")
+                    _segment(p, part, start, end, w, cancel, report)
+                    try:
+                        hit = part, _file_identity(part)
+                    except BaseException:
+                        self._discard(part)
+                        raise
+                    generated[key] = hit
+                chosen.append((key, hit))
+                report(end)
+
+            # The only concat names are ASCII names created by this instance.
+            # Newlines and apostrophes in users' source paths never reach the manifest.
+            manifest.write_text("".join(f"file '{hit[0].name}'\n" for _, hit in chosen), encoding="ascii")
+            require(before == source_identity(p), "生成中に素材が変更されました")
+            peak = _join(p, path, manifest, w, cancel)
+            output_created = True
+            require(before == source_identity(p), "生成中に素材が変更されました")
+            render._check(cancel)
+            for key, hit in chosen:
+                old = self.entries.pop(key, None)
+                if old and old[0] != hit[0]:
+                    self._discard(old[0])
+                self.entries[key] = hit
+            generated.clear()
+            self._trim()
+            if progress:
+                progress(100)
+            return peak, before
+        except BaseException:
+            if output_created:
+                self._discard(path)
+            raise
+        finally:
+            self._discard(manifest)
+            for part, _ in generated.values():
+                self._discard(part)

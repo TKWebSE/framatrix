@@ -108,7 +108,10 @@ def test_timeline_draws_pictures_and_waves(window, tmp_path, footage):  # noqa: 
     peaks = ready(line.overview, "peaks", sound)
 
     def drawn(lane):
-        image = QImage(line.viewport().size(), QImage.Format.Format_RGB32)
+        # Tall enough for every lane even in a small window; QImage.pixel() outside an image
+        # answers a made-up colour.
+        height = max(line.viewport().height(), line.vertical(4) + line.row)
+        image = QImage(line.viewport().width(), height, QImage.Format.Format_RGB32)
         image.fill(QColor("black"))
         q = QPainter(image)
         c = w.project.tracks[lane].clips[0]

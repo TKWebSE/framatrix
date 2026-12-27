@@ -34,6 +34,7 @@ from .manga_dialog import MangaDialog
 from .model import KINDS, TITLES, Clip, History, Project, Track, require, resize, retime, split, trim
 from .modes import ModeDialog, mode_name, over_short_limit
 from .preview import ProxyCache, source_identity
+from .scene_dialog import SceneDialog
 from .style import STYLE
 from .timeline import Timeline, timecode
 from .voice_dialog import VoiceDialog
@@ -93,6 +94,7 @@ class MainWindow(QMainWindow):
         self.frame = 0
         self.manga_dialog = None
         self.voice_dialog = None
+        self.scene_dialog = None
         self.job = self.pending = None
         self.closing = False
         self.close_after_dialog = False
@@ -271,6 +273,12 @@ class MainWindow(QMainWindow):
             ),
             button("＋ タイムラインに配置", "addClip", self.add),
             button("＋ VOICEVOX ナレーション", "voicevox", self.narrate),
+            button(
+                "＋ AI 映像素材",
+                "scene",
+                self.make_scene,
+                "この PC の ComfyUI で画像と短い無音動画を生成します",
+            ),
             label("プロジェクト", "panelTitle"),
             row(self.sizes, self.fps, label("fps", "hint")),
             row(label("背景色", "hint"), None, self.background),
@@ -502,6 +510,17 @@ class MainWindow(QMainWindow):
     def voice_finished(self):
         self.voice_dialog.deleteLater()
         self.voice_dialog = None
+
+    def make_scene(self):
+        self.autoplay = False
+        self.player.pause()
+        dialog = self.scene_dialog = SceneDialog(self, Worker)
+        dialog.finished.connect(self.scene_finished)
+        dialog.open()
+
+    def scene_finished(self):
+        self.scene_dialog.deleteLater()
+        self.scene_dialog = None
 
     def import_files(self):
         paths, _ = QFileDialog.getOpenFileNames(self, "素材を取り込む", "", FILTER)
@@ -1044,7 +1063,7 @@ class MainWindow(QMainWindow):
         self.close()
 
     def closeEvent(self, event):
-        dialog = self.manga_dialog or self.voice_dialog
+        dialog = self.manga_dialog or self.voice_dialog or self.scene_dialog
         if dialog is not None:
             job = dialog.job
             dialog.reject()  # Without a job this closes it, and the exit check below follows.

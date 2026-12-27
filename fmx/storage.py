@@ -33,6 +33,8 @@ MEDIA = {
     ".aac",
 }
 MAX_BYTES = 16 * 1024 * 1024
+# Version 1 is the original schema. Version 2 adds credits, the promotion and image digests.
+NEWEST = 2
 
 
 def check_path(value):
@@ -248,9 +250,21 @@ def _rename_new(partial, path):
     raise OSError(code, os.strerror(code), path)
 
 
+def _extended(project):
+    """True if the project uses anything that the version 1 schema does not have."""
+    return (
+        project.promotion is not None
+        or project.font_credit != Credit()
+        or any(a.image_digest or a.credit != Credit() for a in project.assets)
+    )
+
+
 def project_bytes(project):
     validate(project)
     record = asdict(project)
+    # Only the file carries the newer number. In memory every project has version 1.
+    if _extended(project):
+        record["version"] = NEWEST
     if project.promotion is None:
         del record["promotion"]
     # Keep files without attribution byte-compatible with the original schema.
@@ -300,6 +314,17 @@ def _unique(pairs):
     return obj
 
 
+def _read_version(raw):
+    """Name a newer format before its unknown fields fail as "missing or extra items"."""
+    if type(raw) is dict and type(raw.get("version")) is int:
+        require(
+            raw["version"] <= NEWEST,
+            "新しい版の FRAMATRIX で保存されたファイルです。アプリを更新してください",
+        )
+        if raw["version"] == NEWEST:
+            raw["version"] = 1
+
+
 def load(path):
     path = local(path)
     require(path.suffix.lower() == ".fmx" and path.is_file(), "プロジェクトが見つかりません")
@@ -308,6 +333,7 @@ def load(path):
     require(len(data) <= MAX_BYTES, "プロジェクトが大きすぎます")
     try:
         raw = json.loads(data.decode("utf-8"), object_pairs_hook=_unique)
+        _read_version(raw)
         p = _record(
             Project,
             raw,

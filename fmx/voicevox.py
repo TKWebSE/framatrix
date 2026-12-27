@@ -12,7 +12,7 @@ from unicodedata import category
 from urllib.parse import urlencode
 
 from . import storage
-from .model import Asset, Clip, History, Track, require
+from .model import Asset, Clip, Credit, History, Track, require
 
 PORT = 50021
 TIMEOUT = 60
@@ -266,7 +266,7 @@ class Engine:
         return wav
 
 
-def generate(engine, project, frame, lane, text, style_id, filename):
+def generate(engine, project, frame, lane, text, style_id, filename, credit=None):
     """Validate the complete edit before publishing a new file. Never overwrite."""
     try:
         path = storage.local(filename)
@@ -286,7 +286,7 @@ def generate(engine, project, frame, lane, text, style_id, filename):
             if lane == len(p.tracks):
                 p.tracks.append(Track("narration", "ナレーション"))
             p.tracks[lane].clips.append(Clip(asset=len(p.assets), start=frame, length=length))
-            p.assets.append(Asset(str(path), "audio", seconds, audio=True))
+            p.assets.append(Asset(str(path), "audio", seconds, audio=True, credit=credit or Credit()))
 
         trial = History(project)
         trial.apply(place)

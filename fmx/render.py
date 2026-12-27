@@ -297,6 +297,7 @@ def _refresh(p, cancel, index=None):
             missing.append((p.assets[i].path, error))
             continue
         require(current.kind == p.assets[i].kind, "素材の種類が変わりました。再リンクしてください")
+        require(current.audio == p.assets[i].audio, "素材の音声の有無が変わりました。再リンクしてください")
         p.assets[i] = current
     if len(missing) == 1:
         raise missing[0][1]

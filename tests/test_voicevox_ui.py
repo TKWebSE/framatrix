@@ -209,6 +209,9 @@ def test_create_voice_undo_reopen_and_mix(editor, engine, monkeypatch, tmp_path)
     asset = w.project.assets[w.current.asset]
     assert asset.kind == "audio" and asset.audio
     assert asset.path == str(path) and asset.duration == 1
+    assert asset.credit.notice == "VOICEVOX:テスト話者"
+    assert asset.credit.terms == "https://voicevox.hiroshiba.jp/term/"
+    assert not asset.credit.confirmed
     after = deepcopy(w.project)
     click(w, "undo")
     assert w.project == before and path.read_bytes() == engine.wav
@@ -227,6 +230,8 @@ def test_create_voice_undo_reopen_and_mix(editor, engine, monkeypatch, tmp_path)
         choose(monkeypatch, "getSaveFileName", out)
         click(reopened, "exportVideo")
         assert out.is_file(), reopened.status.text()
+        assert reopened.export_notes[0].count("VOICEVOX:テスト話者") == 1
+        assert SCRIPT not in reopened.export_notes[0]
     video, audio = probe(out)
     assert int(video["nb_frames"]) == after.duration
     assert float(audio["duration"]) == pytest.approx(after.duration / after.fps, abs=1 / after.fps)

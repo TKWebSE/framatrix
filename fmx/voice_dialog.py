@@ -138,14 +138,20 @@ class VoiceDialog(QDialog):
         self.job = self.worker(kind, action)
         self.status.setText(kind + "中…")
         self.update_controls()
+        if kind == "話者を取得":
+            self.job.percent.connect(self.art_progress)
         self.job.finished.connect(self.worker_done)
         self.job.start()
+
+    def art_progress(self, value):
+        if self.job is not None and self.job.kind == "話者を取得":
+            self.status.setText(f"話者画像を取得中… {value}%")
 
     def fetch(self):
         self.styles.clear()
         self.choices = []
         self.engine = voicevox.Engine()
-        self.run("話者を取得", lambda stop, report: voice_art.catalog(self.engine))
+        self.run("話者を取得", lambda stop, report: voice_art.catalog(self.engine, report))
 
     def create(self):
         filename, _ = QFileDialog.getSaveFileName(

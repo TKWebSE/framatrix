@@ -206,3 +206,44 @@ def test_official_resource_url_only(monkeypatch, failure):
         finally:
             server.shutdown()
             thread.join()
+
+
+def test_parallel_catalog_preserves_choice_order(monkeypatch):
+    import json
+    from threading import Barrier
+    from uuid import UUID
+
+    items = [
+        {
+            "name": f"speaker {i}",
+            "speaker_uuid": str(UUID(int=i + 1)),
+            "styles": [{"name": "normal", "id": i}],
+        }
+        for i in range(4)
+    ]
+    engine = voicevox.Engine()
+    monkeypatch.setattr(engine, "_request", lambda *_: json.dumps(items).encode())
+    barrier = Barrier(4, timeout=3)
+    progress = []
+
+    def group(child, budget, uuid, keys):
+        assert child.stopped is engine.stopped and child is not engine
+        assert budget.remaining <= voice_art.ART_TOTAL
+        barrier.wait()
+        return {key: (None, None) for key in keys}
+
+    monkeypatch.setattr(voice_art, "group_art", group)
+    choices = voice_art.catalog(engine, progress.append)
+    assert [choice.key for choice in choices] == [0, 1, 2, 3]
+    assert progress == [25, 50, 75, 100]
+
+
+def test_shared_art_budget_reserves_and_releases(monkeypatch):
+    monkeypatch.setattr(voice_art, "ART_TOTAL", 100)
+    budget = voice_art.ArtBudget(float("inf"))
+    assert budget.reserve(70) == 70
+    assert budget.reserve(70) == 30
+    with pytest.raises(voicevox.VoiceError):
+        budget.reserve(1)
+    budget.release(40)
+    assert budget.reserve(50) == 40

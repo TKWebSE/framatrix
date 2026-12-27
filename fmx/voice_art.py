@@ -6,7 +6,9 @@ import hashlib
 import re
 import struct
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
+from threading import Lock
 from time import monotonic
 from urllib.parse import urlencode
 from uuid import UUID
@@ -20,7 +22,8 @@ from . import voicevox
 # Keep the response cap for compatibility; do not fetch voice samples by URL.
 ART_RESPONSE = 16 * 1024**2
 ART_TOTAL = 128 * 1024**2
-ART_SECONDS = 16
+ART_SECONDS = 20
+ART_WORKERS = 8
 ART_PIXMAPS = 256
 ART_REQUEST_SECONDS = 2
 PNG_LIMIT = 3 * 1024**2
@@ -135,31 +138,49 @@ def resource_path(value):
     return path if re.fullmatch(r"/_resources/[0-9a-f]{64}", path) else None
 
 
-class ArtReader:
-    """Per-fetch byte/time limits and deduplicated resized images, no disk cache."""
+class ArtBudget:
+    """Shared deadline and byte budget; reserve response limits before concurrent GETs."""
 
-    def __init__(self, engine, deadline):
-        self.engine = engine
+    def __init__(self, deadline):
         self.deadline = deadline
-        self.total = 0
+        self.remaining = ART_TOTAL
+        self.lock = Lock()
+
+    def reserve(self, limit):
+        with self.lock:
+            limit = min(limit, self.remaining)
+            if limit <= 0 or monotonic() >= self.deadline:
+                raise voicevox.VoiceError(voicevox.INVALID)
+            self.remaining -= limit
+            return limit
+
+    def release(self, unused):
+        with self.lock:
+            self.remaining += unused
+
+
+class ArtReader:
+    """Per-group cache; each worker owns its own cancellable Engine connection."""
+
+    def __init__(self, engine, budget):
+        self.engine = engine
+        self.budget = budget
         self.cache = {}
 
     def request(self, path, *, png=False):
-        seconds = min(ART_REQUEST_SECONDS, self.deadline - monotonic())
-        remaining = ART_TOTAL - self.total
-        if seconds <= 0 or remaining <= 0:
+        self.engine.checkpoint()
+        seconds = min(ART_REQUEST_SECONDS, self.budget.deadline - monotonic())
+        if seconds <= 0:
             raise voicevox.VoiceError(voicevox.INVALID)
+        limit = self.budget.reserve(PNG_LIMIT if png else ART_RESPONSE)
+        # Failed responses conservatively consume their reserved budget.
         raw = self.engine._request(
             "GET",
             path,
             timeout=seconds,
-            **(
-                {"png_limit": min(PNG_LIMIT, remaining)}
-                if png
-                else {"max_json": min(ART_RESPONSE, remaining)}
-            ),
+            **({"png_limit": limit} if png else {"max_json": limit}),
         )
-        self.total += len(raw)
+        self.budget.release(limit - len(raw))
         return raw
 
     def load(self, value, size):
@@ -171,7 +192,6 @@ class ArtReader:
             return self.cache[key]
         try:
             raw = self.request(path, png=True)
-            # The official Engine uses a SHA-256 of the resource as its ID.
             result = (
                 decode_png(raw, size) if hashlib.sha256(raw).hexdigest() == path.rsplit("/", 1)[1] else None
             )
@@ -182,21 +202,29 @@ class ArtReader:
         return result
 
 
-def catalog(engine):
-    """Validated text choices survive all optional-image errors."""
+def group_art(engine, budget, uuid, keys):
+    reader = ArtReader(engine, budget)
+    query = urlencode({"speaker_uuid": uuid, "resource_format": "url"})
+    try:
+        raw = reader.request("/speaker_info?" + query)
+        return images(voicevox.decode(raw), keys, budget.deadline, reader.load)
+    except voicevox.VoiceError:
+        engine.checkpoint()
+        return {}
+
+
+def catalog(engine, report=lambda _: None):
+    """Validated names survive optional-image failures; parallel local GETs are bounded."""
     data = voicevox.decode(engine._request("GET", "/speakers"))
     choices = voicevox.styles(data)
     groups = [(speaker_uuid(s.get("speaker_uuid")), s) for s in data]
     counts = Counter(uuid for uuid, _ in groups)
     art = {}
-    deadline = monotonic() + ART_SECONDS
-    reader = ArtReader(engine, deadline)
     talk_keys = {key for _, _, key in choices}
+    jobs = []
+    remaining = ART_PIXMAPS
     for uuid, speaker in groups:
         engine.checkpoint()
-        remaining = deadline - monotonic()
-        if remaining <= 0 or ART_TOTAL - reader.total <= 0:
-            break
         if uuid is None or counts[uuid] != 1:
             continue
         keys = {
@@ -206,20 +234,26 @@ def catalog(engine):
             and s["id"] in talk_keys
             and s.get("type", "talk") in ("talk", "streaming_talk")
         }
-        if not keys:
-            continue
-        keys = set(sorted(keys)[: max(0, ART_PIXMAPS - len(art))])
-        if not keys:
+        keys = set(sorted(keys)[:remaining])
+        if keys:
+            jobs.append((uuid, keys))
+            remaining -= len(keys)
+        if not remaining:
             break
-        # URL metadata is small; only fetch validated portrait/icon resources.
-        # Old engines may return ordinary base64, supported without extra GETs.
-        query = urlencode({"speaker_uuid": uuid, "resource_format": "url"})
-        try:
-            raw = reader.request("/speaker_info?" + query)
-            art.update(images(voicevox.decode(raw), keys, deadline, reader.load))
-        except voicevox.VoiceError:
-            # Failed artwork is nonfatal, but explicit cancellation is not.
-            engine.checkpoint()
+    if jobs:
+        budget = ArtBudget(monotonic() + ART_SECONDS)
+        # Share only the cancellation flag, never a socket. In-flight children
+        # have at most ART_REQUEST_SECONDS left after explicit cancellation.
+        with ThreadPoolExecutor(max_workers=min(ART_WORKERS, len(jobs))) as pool:
+            futures = []
+            for uuid, keys in jobs:
+                child = voicevox.Engine()
+                child.stopped = engine.stopped
+                futures.append(pool.submit(group_art, child, budget, uuid, keys))
+            for done, future in enumerate(as_completed(futures), 1):
+                engine.checkpoint()
+                art.update(future.result())
+                report(done * 100 // len(jobs))
     engine.checkpoint()
     return [VoiceChoice(who, style, key, *art.get(key, (None, None))) for who, style, key in choices]
 

@@ -326,7 +326,7 @@ class MangaDialog(QDialog):
         self.engine = voicevox.Engine()
         self.job = self.worker(kind, action)
         self.status.setText(kind + "中…")
-        self.progress.setRange(0, 0 if kind == FETCH else 100)
+        self.progress.setRange(0, 100)
         self.progress.setValue(0)
         self.update_controls()
         self.job.percent.connect(self.progress.setValue)
@@ -348,7 +348,7 @@ class MangaDialog(QDialog):
 
     def fetch(self):
         self.styles.clear()
-        self.run(FETCH, lambda stop, report: voice_art.catalog(self.engine))
+        self.run(FETCH, lambda stop, report: voice_art.catalog(self.engine, report))
 
     def create(self):
         draft = self.draft()

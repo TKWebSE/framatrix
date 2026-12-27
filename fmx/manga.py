@@ -90,7 +90,7 @@ def _images(draft, engine):
     return result
 
 
-def _lengths(lines, frames):
+def scene_lengths(lines, frames):
     # No time compression. Allocate room for reading and rests after each utterance.
     minimum = [max(n + 6, 60, len(line) * 3) for line, n in zip(lines, frames, strict=True)]
     spare = TOTAL - sum(minimum)
@@ -153,7 +153,7 @@ def _compose(draft, project, root, audio):
     project.tracks = [titles, subtitles, pictures, voices, Track("bgm", "BGM")]
     titles.clips.append(Clip(text="PR  /  広告", length=TOTAL, y=-794, x=-333, size=37, color="#ffdf84"))
     frames = [(len(data) - 44) * FPS // (voicevox.RATE * 2) for data in audio] or [0] * 5
-    lengths = _lengths(draft.lines, frames)
+    lengths = scene_lengths(draft.lines, frames)
     image_count = len(project.assets)
     start = 0
     for i, (line, length) in enumerate(zip(draft.lines, lengths, strict=True)):

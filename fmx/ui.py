@@ -511,14 +511,33 @@ class MainWindow(QMainWindow):
         dialog.deleteLater()
         if accepted:
             project, path = dialog.result_project
+            scene = dialog.edit_scene.currentIndex()
             if self.close_after_dialog or not self.discard():
                 self.message(f"編集中の内容を保持しました。生成済みの作品はこちらです    {path}")
                 return
             try:
                 self.replace(project, path)
+                self.select_manga_caption(scene)
                 self.message(f"生成しました。説明欄.txt とプロジェクトの保存先    {path.parent}")
             except (ValueError, OSError) as error:
                 self.warn(error)
+
+    def select_manga_caption(self, scene):
+        # Each scene has one shot, but its script may span several caption clips.
+        shots = next((t.clips for t in self.project.tracks if t.kind == "video"), [])
+        if not 0 <= scene < len(shots):
+            return
+        start = shots[scene].start
+        for lane, track in enumerate(self.project.tracks):
+            if track.kind != "subtitle" or track.name != "字幕":
+                continue
+            for index, clip in enumerate(track.clips):
+                if clip.start == start:
+                    self.seek(start)
+                    self.select(lane, index)
+                    self.timeline.verticalScrollBar().setValue(0)
+                    self.inspector.controls["text"].setFocus()
+                    return
 
     def edit_credits(self):
         dialog = credits.EditCredits(self, self.assets.currentRow())

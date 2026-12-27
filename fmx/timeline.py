@@ -3,19 +3,13 @@
 import math
 from pathlib import Path
 
-from PySide6.QtCore import QRect, Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtCore import QPoint, QRect, Qt, Signal
+from PySide6.QtGui import QColor, QPainter, QPen, QPolygon
 from PySide6.QtWidgets import QAbstractScrollArea
 
 from .model import snap
-
-COLORS = {
-    "subtitle": "#ffc779",
-    "overlay": "#ac9afe",
-    "video": "#5bb3f8",
-    "narration": "#50d3bc",
-    "bgm": "#8ecc90",
-}
+from .workbench_style import TOKENS as T
+from .workbench_style import TRACK_STYLE
 
 
 def timecode(frame, fps):
@@ -33,6 +27,8 @@ class Timeline(QAbstractScrollArea):
     def __init__(self):
         super().__init__()
         self.setObjectName("timeline")
+        self.setAccessibleName("タイムライン")
+        self.setAccessibleDescription("左右キーでフレーム移動。クリップはドラッグで移動・トリム。")
         self.project = None
         self.lane, self.clip, self.head = -1, -1, 0
         self.zoom = 3.0
@@ -111,8 +107,24 @@ class Timeline(QAbstractScrollArea):
             return
         p = QPainter(self.viewport())
         w, h = self.viewport().width(), self.viewport().height()
-        p.fillRect(0, 0, w, h, QColor("#12151b"))
+        p.fillRect(0, 0, w, h, QColor(T["inset"]))
+        p.fillRect(0, 0, w, self.top, QColor(T["header"]))
         fps = self.project.fps
+        visible = [
+            (i, track, self.vertical(i))
+            for i, track in enumerate(self.project.tracks)
+            if self.vertical(i) + self.row >= self.top and self.vertical(i) <= h
+        ]
+
+        # Subtle horizontal track rhythm. Draw behind the ruler so major
+        # time divisions remain visible even on a selected lane.
+        p.setClipRect(0, self.top, w, max(0, h - self.top))
+        for i, _, y in visible:
+            fill = T["row_selected"] if self.lane == i else T["row_alt"] if i % 2 else T["inset"]
+            p.fillRect(0, y, w, self.row, QColor(fill))
+            p.fillRect(0, y, w, 1, QColor(T["line"]))
+        p.setClipping(False)
+
         step = (
             next(
                 (n for n in (1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1200) if n * fps * self.zoom >= 68),
@@ -120,67 +132,123 @@ class Timeline(QAbstractScrollArea):
             )
             * fps
         )
+        p.setClipRect(self.left, 0, max(0, w - self.left), h)
         for f in range(math.ceil(self.at(self.left) / step) * step, self.at(w) + 1, step):
             x = self.horizontal(f)
-            p.fillRect(x, 26, 1, h, QColor("#30353e"))
+            p.fillRect(x, 24, 1, h - 24, QColor(T["grid"]))
             sec = f // fps
-            self.label(p, QRect(x + 4, 0, 72, 27), f"{sec // 60:02}:{sec % 60:02}", "#929cae")
+            self.label(p, QRect(x + 5, 0, 70, 25), f"{sec // 60:02}:{sec % 60:02}", T["muted"])
             for k in range(1, 5):
-                p.fillRect(x + round(k * step * self.zoom / 5), 23, 1, 5, QColor("#424c5e"))
-        self.label(p, QRect(14, 0, 125, 30), f"TRACKS   {len(self.project.tracks):02}", "#8591a5")
-        p.setClipRect(0, self.top, w, h)
-        for i, track in enumerate(self.project.tracks):
-            y = self.vertical(i)
-            if y + self.row < self.top or y > h:
-                continue
-            color = QColor(COLORS[track.kind])
+                p.fillRect(x + round(k * step * self.zoom / 5), 24, 1, 5, QColor(T["muted_mark"]))
+        p.setClipping(False)
+
+        # The clip canvas is clipped to the right of the fixed track headers.
+        p.setClipRect(self.left, self.top, max(0, w - self.left), max(0, h - self.top))
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        for i, track, _ in visible:
+            mark, tone, border = TRACK_STYLE[track.kind]
             if track.muted:
-                color = QColor("#7d8793")
-            if self.lane == i:
-                p.fillRect(0, y, w, self.row, QColor("#202733"))
-            p.fillRect(0, y, w, 1, QColor("#2a303a"))
+                mark, tone, border = T["muted_mark"], T["clip_muted"], T["border"]
             for j, c in enumerate(track.clips):
                 r = self.rect(i, c)
                 if r.right() < self.left or r.left() > w:
                     continue
                 chosen = (i, j) == (self.lane, self.clip)
-                p.setBrush(color.darker(210 if chosen else 280))
-                p.setPen(QPen(QColor("white") if chosen else color.darker(136), 2 if chosen else 1))
+                p.setBrush(QColor(tone))
+                p.setPen(QPen(QColor(T["text"] if chosen else border), 2 if chosen else 1))
                 p.drawRoundedRect(r, 4, 4)
-                p.fillRect(r.x() + 2, r.y() + 3, 3, r.height() - 6, color)
+                # Rounded shape and a type-colour marker; the selected outline
+                # and two visible trim grips are not distinguished by hue alone.
+                if r.width() > 7:
+                    p.fillRect(r.x() + 3, r.y() + 4, 3, r.height() - 8, QColor(mark))
+                if chosen and r.width() > 27:
+                    for x in (r.left() + 8, r.right() - 6):
+                        p.fillRect(x, r.center().y() - 5, 1, 10, QColor(T["text"]))
                 name = (
                     c.text.replace("\n", " ")
                     if c.asset is None
                     else Path(self.project.assets[c.asset].path).name
                 )
-                self.label(p, r.adjusted(9, 0, -5, -2), name, "#f4f6fc")
+                self.label(
+                    p, r.adjusted(14 if chosen else 10, 0, -9 if chosen else -5, -2), name, T["text"]
+                )
                 for k in c.keys:
-                    p.fillRect(
-                        self.horizontal(c.start + k.frame) - 1, r.bottom() - 3, 4, 4, QColor("#ffdc76")
-                    )
+                    x = self.horizontal(c.start + k.frame)
+                    if self.left <= x <= w:
+                        y = r.bottom() - 4
+                        p.setPen(Qt.PenStyle.NoPen)
+                        p.setBrush(QColor(T["key"]))
+                        p.drawPolygon(
+                            QPolygon(
+                                [QPoint(x, y - 3), QPoint(x + 3, y), QPoint(x, y + 3), QPoint(x - 3, y)]
+                            )
+                        )
+        p.setClipping(False)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+
+        # Header is separated from media content; the original track mute
+        # hitbox (left 31px) and lane coordinates remain unchanged.
+        p.setClipRect(0, self.top, self.left, max(0, h - self.top))
+        for i, track, y in visible:
+            mark = T["muted_mark"] if track.muted else TRACK_STYLE[track.kind][0]
             p.fillRect(
-                0, y + 1, self.left, self.row - 1, QColor("#282f3b" if self.lane == i else "#1b2029")
+                0,
+                y + 1,
+                self.left,
+                self.row - 1,
+                QColor(T["row_selected"] if self.lane == i else T["panel"]),
             )
-            p.setPen(color)
-            p.setBrush(Qt.BrushStyle.NoBrush if track.muted else color)
-            p.drawEllipse(14, y + 15, 10, 10)
+            if self.lane == i:
+                p.fillRect(0, y + 1, 2, self.row - 2, QColor(T["accent"]))
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            p.setPen(QPen(QColor(mark), 1))
+            p.setBrush(Qt.BrushStyle.NoBrush if track.muted else QColor(mark))
+            p.drawEllipse(13, y + 14, 10, 10)
+            if track.muted:
+                self.label(p, QRect(self.left - 36, y, 31, self.row), "OFF", T["muted"], True)
             self.label(
                 p,
-                QRect(34, y, self.left - 39, self.row),
+                QRect(32, y, self.left - (72 if track.muted else 37), self.row),
                 track.name,
-                "#8d96a4" if track.muted else "#e5eaf1",
+                T["muted"] if track.muted else T["text"],
             )
         p.setClipping(False)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        p.fillRect(self.left - 1, 0, 1, h, QColor(T["border"]))
+        p.fillRect(0, self.top - 1, w, 1, QColor(T["border"]))
+        p.fillRect(0, 0, self.left - 1, self.top - 1, QColor(T["header"]))
+        self.label(
+            p,
+            QRect(12, 0, self.left - 20, self.top),
+            f"トラック  {len(self.project.tracks):02}",
+            T["muted"],
+        )
+
         x = self.horizontal(self.head)
-        if x >= self.left:
-            p.fillRect(x, 20, 2, h, QColor("#ff7869"))
-            p.fillRect(x - 4, 19, 10, 9, QColor("#ff7869"))
+        if self.left <= x <= w:
+            p.setClipRect(self.left, 0, max(0, w - self.left), h)
+            p.fillRect(x, 21, 2, h, QColor(T["playhead"]))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(T["playhead"]))
+            p.drawPolygon(
+                QPolygon(
+                    [
+                        QPoint(x - 5, 19),
+                        QPoint(x + 6, 19),
+                        QPoint(x + 6, 24),
+                        QPoint(x + 1, 29),
+                        QPoint(x - 5, 24),
+                    ]
+                )
+            )
+            p.setClipping(False)
         if self.drag and self.drag[0] != "seek":
             mode, lane, j, _, other, pos = self.drag
             c = self.project.tracks[lane].clips[j]
             left = c.start if mode == "right" else pos
             right = c.end if mode == "left" else pos if mode == "right" else pos + c.length
-            p.setPen(QPen(QColor("#63e3cb"), 2, Qt.PenStyle.DashLine))
+            p.setClipRect(self.left, self.top, max(0, w - self.left), max(0, h - self.top))
+            p.setPen(QPen(QColor(T["accent"]), 2, Qt.PenStyle.DashLine))
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawRect(
                 self.horizontal(left),

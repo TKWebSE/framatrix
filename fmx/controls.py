@@ -3,8 +3,8 @@
 from copy import deepcopy
 from dataclasses import replace
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor, QImage, QPainter
+from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -12,11 +12,13 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QHBoxLayout,
     QLabel,
+    QLayout,
     QLineEdit,
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QSpacerItem,
     QSpinBox,
     QTabWidget,
     QVBoxLayout,
@@ -24,6 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 from .model import Key, pose, require, trim
+from .workbench_style import TOKENS
 
 
 def label(text, name=""):
@@ -35,30 +38,188 @@ def label(text, name=""):
 
 
 def button(text, name, fn, tip=""):
-    b = QPushButton(text)
+    # Text triangles avoid OS emoji rendering inside transport controls.
+    b = QPushButton(text.replace("▶", "▷").replace("◀", "◁"))
     b.setObjectName(name)
     b.setCursor(Qt.CursorShape.PointingHandCursor)
     b.clicked.connect(lambda checked=False: fn())
     b.setToolTip(tip or text)
+    b.setAccessibleName(tip or text.strip())
+    if name in ("deleteClip", "removeTrack", "removeMedia", "cancelJob"):
+        b.setProperty("tone", "danger")
     return b
 
 
+class ToolbarLayout(QLayout):
+    """Reflow long tool rows without hiding actions or rebuilding controls.
+
+    A stretch marks a related right-hand group. Keep groups together when they
+    fit a line; otherwise wrap individual controls in their original order.
+    """
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.items = []
+        self.setContentsMargins(0, 0, 0, 0)
+        self.setSpacing(4)
+
+    def addItem(self, item):
+        self.items.append(item)
+
+    def count(self):
+        return len(self.items)
+
+    def itemAt(self, index):
+        return self.items[index] if 0 <= index < len(self.items) else None
+
+    def takeAt(self, index):
+        return self.items.pop(index) if 0 <= index < len(self.items) else None
+
+    def hasHeightForWidth(self):
+        return True
+
+    def expandingDirections(self):
+        return Qt.Orientation.Horizontal
+
+    def minimumSize(self):
+        size = QSize()
+        for item in self.items:
+            if not item.isEmpty():
+                size = size.expandedTo(item.minimumSize())
+        return size
+
+    def sizeHint(self):
+        sizes = [item.sizeHint() for item in self.items if not item.isEmpty()]
+        return QSize(
+            sum(s.width() for s in sizes) + max(0, len(sizes) - 1) * self.spacing(),
+            max((s.height() for s in sizes), default=0),
+        )
+
+    def heightForWidth(self, width):
+        return self.arrange(QRect(0, 0, width, 0), True)
+
+    def setGeometry(self, rect):
+        super().setGeometry(rect)
+        self.arrange(rect, False)
+
+    def arrange(self, rect, measure):
+        available = max(1, rect.width())
+        gap = self.spacing()
+        groups = [[]]
+        for item in self.items:
+            if item.spacerItem() is not None:
+                groups.append([])
+            elif not item.isEmpty():
+                size = item.sizeHint().expandedTo(item.minimumSize()).boundedTo(item.maximumSize())
+                groups[-1].append((item, size))
+
+        lines = []
+        line = []
+        used = 0
+        count = 0
+        for i, group in enumerate(groups):
+            if not group:
+                continue
+            width = sum(min(available, size.width()) for _, size in group) + gap * (len(group) - 1)
+            if i and count and width <= available and used + gap + width > available:
+                lines.append(line)
+                line, used, count = [], 0, 0
+            if i:
+                line.append(None)
+            for item, size in group:
+                width = min(available, size.width())
+                if count and used + gap + width > available:
+                    lines.append(line)
+                    line, used, count = [None] if i else [], 0, 0
+                used += (gap if count else 0) + width
+                count += 1
+                line.append((item, width, size.height()))
+        if count:
+            lines.append(line)
+
+        y = rect.y()
+        for line in lines:
+            members = [member for member in line if member is not None]
+            height = max(member[2] for member in members)
+            occupied = sum(member[1] for member in members) + gap * (len(members) - 1)
+            spare = max(0, available - occupied)
+            x = rect.x()
+            placed = False
+            for member in line:
+                if member is None:
+                    x += spare
+                    spare = 0
+                    continue
+                item, width, item_height = member
+                if placed:
+                    x += gap
+                if not measure:
+                    item.setGeometry(QRect(x, y + (height - item_height) // 2, width, item_height))
+                x += width
+                placed = True
+            y += height + gap
+        return max(0, y - rect.y() - gap)
+
+
+class ToolbarRow(QWidget):
+    """Honor the flow height when nested in Qt splitters, which may ignore hFW."""
+
+    def sync_height(self):
+        layout = self.layout()
+        if layout is not None and self.width() > 0:
+            needed = layout.heightForWidth(self.width())
+            if self.minimumHeight() != needed or self.maximumHeight() != needed:
+                self.setFixedHeight(needed)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.sync_height()
+
+    def event(self, event):
+        handled = super().event(event)
+        if event.type() == QEvent.Type.LayoutRequest:
+            self.sync_height()
+        return handled
+
+
 def row(*items):
-    widget = QWidget()
-    layout = QHBoxLayout(widget)
-    layout.setContentsMargins(0, 0, 0, 0)
-    layout.setSpacing(5)
-    for item in items:
-        if item is None:
-            layout.addStretch()
-        else:
-            layout.addWidget(item)
+    if len(items) >= 7:
+        widget = ToolbarRow()
+        layout = ToolbarLayout(widget)
+        policy = QSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        policy.setHeightForWidth(True)
+        widget.setSizePolicy(policy)
+        for item in items:
+            if item is None:
+                layout.addItem(QSpacerItem(0, 0, QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum))
+            else:
+                layout.addWidget(item)
+    else:
+        widget = QWidget()
+        layout = QHBoxLayout(widget)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(4)
+        for item in items:
+            if item is None:
+                layout.addStretch()
+            else:
+                layout.addWidget(item)
     return widget
 
 
 def combo(options, name):
     widget = QComboBox()
     widget.setObjectName(name)
+    widget.setAccessibleName(
+        {
+            "quality": "書き出し画質",
+            "resolution": "プロジェクト解像度",
+            "fps": "フレームレート",
+            "previewSize": "プレビュー画質",
+            "trackKind": "追加するトラックの種類",
+            "keys": "キーフレームへ移動",
+        }.get(name, name)
+    )
     widget.addItems(options)
     return widget
 
@@ -66,6 +227,8 @@ def combo(options, name):
 def spin(name, low, high, step=1, digits=0):
     w = QDoubleSpinBox() if digits else QSpinBox()
     w.setObjectName(name)
+    if name in ("frame", "bitrate"):
+        w.setAccessibleName({"frame": "再生位置（フレーム）", "bitrate": "書き出しビットレート"}[name])
     if digits:
         w.setDecimals(digits)
     w.setRange(low, high)
@@ -78,6 +241,8 @@ class Screen(QWidget):
     def __init__(self):
         super().__init__()
         self.setMinimumSize(240, 145)
+        self.setAccessibleName("映像プレビュー")
+        self.setAccessibleDescription("現在の再生位置を表示")
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.image = QImage()
 
@@ -87,7 +252,7 @@ class Screen(QWidget):
 
     def paintEvent(self, event):
         p = QPainter(self)
-        p.fillRect(self.rect(), QColor("#0c0e13"))
+        p.fillRect(self.rect(), QColor(TOKENS["preview"]))
         if not self.image.isNull():
             size = self.image.size().scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatio)
             p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
@@ -99,21 +264,28 @@ class Screen(QWidget):
                 ),
             )
         else:
-            for i in range(9):
-                color = ("#2d3d46", "#3d837e", "#59deca")[(i % 3 + i // 3) // 2]
-                p.fillRect(
-                    self.width() // 2 - 25 + i % 3 * 18,
-                    self.height() // 2 - 46 + i // 3 * 18,
-                    14,
-                    14,
-                    QColor(color),
-                )
-            p.setPen(QColor("#adb6c7"))
+            # A quiet editing empty-state, not an ornamental brand animation.
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            x, y = self.width() / 2, self.height() / 2 - 24
+            p.setPen(QPen(QColor(TOKENS["muted_mark"]), 1.5))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(QRectF(x - 27, y - 16, 54, 34), 4, 4)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(TOKENS["accent"]))
+            p.drawPolygon(QPolygonF([QPointF(x - 4, y - 7), QPointF(x + 10, y + 1), QPointF(x - 4, y + 9)]))
+            p.setPen(QColor(TOKENS["text"]))
             p.drawText(
-                self.rect().adjusted(0, 70, 0, 0),
+                QRect(8, int(y + 27), self.width() - 16, 28),
                 Qt.AlignmentFlag.AlignCenter,
-                "素材を追加して、編集を始めましょう",
+                "プレビューする素材がありません",
             )
+            p.setPen(QColor(TOKENS["muted"]))
+            p.drawText(
+                QRect(8, int(y + 52), self.width() - 16, 24),
+                Qt.AlignmentFlag.AlignCenter,
+                "素材を追加して編集を開始",
+            )
+
         p.end()
 
 
@@ -124,19 +296,24 @@ class Inspector(QWidget):
     def __init__(self):
         super().__init__()
         self.controls = {}
+        self.setMinimumWidth(198)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
         self.title = label("クリップを選択", "panelTitle")
         layout.addWidget(self.title)
         self.tabs = QTabWidget()
+        self.tabs.setUsesScrollButtons(True)
         layout.addWidget(self.tabs)
 
         def page(title):
             child = QWidget()
             form = QFormLayout(child)
             form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
-            form.setVerticalSpacing(6)
-            form.setContentsMargins(3, 7, 4, 5)
+            form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+            form.setVerticalSpacing(4)
+            form.setHorizontalSpacing(8)
+            form.setContentsMargins(4, 8, 4, 8)
             scroll = QScrollArea()
             scroll.setWidgetResizable(True)
             scroll.setWidget(child)

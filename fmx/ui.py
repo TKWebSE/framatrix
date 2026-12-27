@@ -53,7 +53,7 @@ def panel(*items):
     w = QWidget()
     w.setObjectName("panel")
     layout = QVBoxLayout(w)
-    layout.setContentsMargins(11, 9, 11, 9)
+    layout.setContentsMargins(12, 8, 12, 8)
     layout.setSpacing(8)
     for item in items:
         layout.addWidget(item)
@@ -131,8 +131,8 @@ class MainWindow(QMainWindow):
     def build(self):
         self.setCentralWidget(QWidget())
         shell = QVBoxLayout(self.centralWidget())
-        shell.setContentsMargins(10, 8, 10, 7)
-        shell.setSpacing(7)
+        shell.setContentsMargins(8, 8, 8, 8)
+        shell.setSpacing(8)
         self.quality = combo(["高画質", "標準画質", "軽量", "ビットレート指定"], "quality")
         self.bitrate = spin("bitrate", 100, 100000, 500)
         self.bitrate.setValue(8000)
@@ -718,7 +718,7 @@ class MainWindow(QMainWindow):
 
     def play_state(self, state):
         self.play_btn.setText(
-            " Ⅱ 停止 " if state == QMediaPlayer.PlaybackState.PlayingState else " ▶ 再生 "
+            " Ⅱ 停止 " if state == QMediaPlayer.PlaybackState.PlayingState else " ▷ 再生 "
         )
 
     def play_error(self, error, text):

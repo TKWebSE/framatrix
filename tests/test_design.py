@@ -111,3 +111,22 @@ def test_toolbars_reflow_without_clipping_and_edit_at_small_width(app, monkeypat
     finally:
         window.close()
         app.processEvents()
+
+
+def test_editor_fits_a_small_800x650_window_with_every_feature(app):
+    # Media tools added after the redesign (VOICEVOX, AI footage) must not force the
+    # window to grow past a small laptop screen. The media panel scrolls instead.
+    window = MainWindow()
+    window.show()
+    try:
+        window.resize(800, 650)
+        QTest.qWait(40)
+        QApplication.processEvents()
+        assert window.width() <= 800 and window.height() <= 650
+        for name in ["importMedia", "editCredits", "relink", "removeMedia", "addClip", "voicevox", "scene"]:
+            button = window.findChild(QPushButton, name)
+            assert button is not None and not button.isHidden(), name
+            assert button.width() >= button.minimumSizeHint().width(), name
+    finally:
+        window.close()
+        app.processEvents()

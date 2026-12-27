@@ -182,8 +182,9 @@ class ToolbarRow(QWidget):
         return handled
 
 
-def row(*items):
-    if len(items) >= 7:
+def row(*items, wrap=False):
+    """A horizontal row. Long rows, or `wrap` ones, flow onto more lines when narrow."""
+    if wrap or len(items) >= 7:
         widget = ToolbarRow()
         layout = ToolbarLayout(widget)
         policy = QSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
@@ -240,7 +241,7 @@ def spin(name, low, high, step=1, digits=0):
 class Screen(QWidget):
     def __init__(self):
         super().__init__()
-        self.setMinimumSize(240, 145)
+        self.setMinimumSize(240, 128)
         self.setAccessibleName("映像プレビュー")
         self.setAccessibleDescription("現在の再生位置を表示")
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)

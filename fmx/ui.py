@@ -15,12 +15,14 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QFileDialog,
+    QFrame,
     QLineEdit,
     QListWidget,
     QMainWindow,
     QMessageBox,
     QPlainTextEdit,
     QProgressBar,
+    QScrollArea,
     QSizePolicy,
     QSlider,
     QSplitter,
@@ -63,6 +65,21 @@ def panel(*items):
     for item in items:
         layout.addWidget(item)
     return w
+
+
+def scrolling(content):
+    """Let a tall side panel scroll instead of forcing a minimum window height."""
+    scroll = QScrollArea()
+    scroll.setObjectName("panelScroll")
+    scroll.setWidgetResizable(True)
+    scroll.setFrameShape(QFrame.Shape.NoFrame)
+    scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    scroll.setWidget(content)
+    # Keep every control at full width even while the vertical scroll bar is shown.
+    bar = scroll.verticalScrollBar().sizeHint().width()
+    scroll.setMinimumWidth(content.minimumSizeHint().width() + bar)
+    scroll.setMinimumHeight(140)
+    return scroll
 
 
 class Worker(QThread):
@@ -173,7 +190,7 @@ class MainWindow(QMainWindow):
         self.top = QSplitter()
         self.top.setChildrenCollapsible(False)
         self.top.setHandleWidth(8)
-        self.top.addWidget(self.library())
+        self.top.addWidget(scrolling(self.library()))
         self.top.addWidget(self.monitor())
         self.inspector = Inspector()
         self.inspector.apply.connect(self.apply_clip)
@@ -265,11 +282,13 @@ class MainWindow(QMainWindow):
                 None,
                 button("クレジット", "editCredits", self.edit_credits, "選択中の素材・字幕フォントの情報"),
                 button("＋ 取り込み", "importMedia", self.import_files),
+                wrap=True,
             ),
             self.assets,
             row(
                 button("再リンク", "relink", self.relink),
                 button("一覧から外す", "removeMedia", self.remove_asset),
+                wrap=True,
             ),
             button("＋ タイムラインに配置", "addClip", self.add),
             button("＋ VOICEVOX ナレーション", "voicevox", self.narrate),
@@ -280,7 +299,7 @@ class MainWindow(QMainWindow):
                 "この PC の ComfyUI で画像と短い無音動画を生成します",
             ),
             label("プロジェクト", "panelTitle"),
-            row(self.sizes, self.fps, label("fps", "hint")),
+            row(self.sizes, self.fps, label("fps", "hint"), wrap=True),
             row(label("背景色", "hint"), None, self.background),
         )
 
@@ -296,7 +315,7 @@ class MainWindow(QMainWindow):
         self.duration = label("", "hint")
         self.play_btn = button(" ▶ 再生 ", "play", self.play, "初回は合成プレビューを準備します")
         return panel(
-            row(label("プレビュー", "panelTitle"), self.mode, None, self.preview_size),
+            row(label("プレビュー", "panelTitle"), self.mode, None, self.preview_size, wrap=True),
             self.short_notice,
             self.screen,
             row(

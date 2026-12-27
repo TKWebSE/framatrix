@@ -95,6 +95,7 @@ class MainWindow(QMainWindow):
         self.voice_dialog = None
         self.job = self.pending = None
         self.closing = False
+        self.close_after_dialog = False
         self.found = {}  # Source path -> usable, so edits do not re-check every file.
         self.cache = TemporaryDirectory(prefix="framatrix-", ignore_cleanup_errors=True)
         self.proxy = None
@@ -408,8 +409,10 @@ class MainWindow(QMainWindow):
                 self.warn(e)
 
     def new(self):
+        if not self.discard():
+            return
         dialog = ModeDialog(self)
-        if dialog.exec() and self.discard():
+        if dialog.exec():
             self.replace(dialog.project)
         dialog.deleteLater()
 
@@ -465,7 +468,7 @@ class MainWindow(QMainWindow):
         dialog.deleteLater()
         if accepted:
             project, path = dialog.result_project
-            if not self.discard():
+            if self.close_after_dialog or not self.discard():
                 self.message(f"編集中の内容を保持しました。生成済みの作品はこちらです    {path}")
                 return
             try:
@@ -517,7 +520,7 @@ class MainWindow(QMainWindow):
 
         self.launch("取り込み", inspect)
 
-    def _drop_paths(self, event):
+    def _drop_paths(self, event, dropped=False):
         event.ignore()
         if self.closing or not self.main.isEnabled() or QApplication.activeModalWidget() is not None:
             return
@@ -543,7 +546,10 @@ class MainWindow(QMainWindow):
                 require(path.suffix.lower() in storage.MEDIA, f"非対応の素材形式です: {path.name}")
                 paths.append(str(path))
         except ValueError as error:
-            self.message(str(error))
+            # Qt repeats a refused drag on every mouse move and never sends its drop, so this is
+            # the only place to give the reason. Say it once instead of on every move.
+            if dropped or self.status.text() != str(error):
+                self.message(str(error))
             return
 
         # Explorer may propose Move. Never authorize removal of the source files.
@@ -559,7 +565,7 @@ class MainWindow(QMainWindow):
             event.accept(self.rect())
 
     def dropEvent(self, event):
-        paths = self._drop_paths(event)
+        paths = self._drop_paths(event, dropped=True)
         if paths:
             self.import_paths(paths)
 
@@ -1032,15 +1038,23 @@ class MainWindow(QMainWindow):
                 self.show_notes.show()
                 self.message(f"書き出しました   {path}")
 
+    def resume_close(self):
+        # The dialog connected first, so it has already handled the end of its worker.
+        self.close_after_dialog = False
+        self.close()
+
     def closeEvent(self, event):
-        if self.manga_dialog is not None:
-            self.manga_dialog.reject()
-            event.ignore()
-            return
-        if self.voice_dialog is not None:
-            self.voice_dialog.reject()
-            event.ignore()
-            return
+        dialog = self.manga_dialog or self.voice_dialog
+        if dialog is not None:
+            job = dialog.job
+            dialog.reject()  # Without a job this closes it, and the exit check below follows.
+            if job is not None:
+                # The dialog must stay until its cancelled worker ends. Then come back here.
+                if not self.close_after_dialog:
+                    self.close_after_dialog = True
+                    job.finished.connect(self.resume_close)
+                event.ignore()
+                return
         if not self.closing and not self.discard():
             event.ignore()
             return

@@ -185,3 +185,28 @@ def test_editor_fields_never_accept_an_explorer_move(editor, still):
         assert (text.toPlainText(), color.text(), w.background.text()) == original
     assert not warnings and still.is_file()
     assert len(w.project.assets) == 4
+
+
+def test_refused_drag_gives_its_reason_once(editor, tmp_path, still, monkeypatch):
+    w, warnings = editor
+    bad = files(tmp_path / "資料.pdf")
+    shown = []
+    message = w.message
+    monkeypatch.setattr(w, "message", lambda text: shown.append(text) or message(text))
+    # Qt offers a refused drag again as a new enter on every mouse move.
+    for _ in range(20):
+        assert not send(w, QDragEnterEvent, bad).isAccepted()
+    assert shown == ["非対応の素材形式です: 資料.pdf"] == [w.status.text()]
+    # Qt never delivers the drop of a refused drag, so waiting for it would hide the reason.
+    assert not send(w, QDropEvent, bad).isAccepted()
+    assert len(shown) == 1
+    # A delivered drop always answers, even if the status already shows the same text.
+    assert send(w, QDragEnterEvent, files(still)).isAccepted()
+    assert not send(w, QDropEvent, bad).isAccepted()
+    assert len(shown) == 2
+    # A different file, or the same one after another message, gives its own reason.
+    send(w, QDragEnterEvent, files(tmp_path / "別.txt"))
+    message("別の操作")
+    send(w, QDragEnterEvent, bad)
+    assert shown[2:] == ["非対応の素材形式です: 別.txt", "非対応の素材形式です: 資料.pdf"]
+    assert not warnings and not w.project.assets

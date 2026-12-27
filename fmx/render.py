@@ -295,14 +295,19 @@ def _refresh(p, cancel, index=None, scratch=None):
         asset = p.assets[i]
         path = asset.path
         if asset.image_digest:
+            who = f"素材 {i + 1}「{Path(path).name}」"
             # Repeated shots must reuse the same verified bytes throughout a full render.
             snapshot = scratch / f"scene-{i}{Path(path).suffix}" if scratch else None
             require(
                 storage.image_digest(path, snapshot) == asset.image_digest,
-                "確認後に画像が変更されました。元の画像に戻すか、再生成してください。",
+                f"{who}: 確認後に画像が変更されました。元の画像に戻すか、再生成してください。",
             )
             if snapshot:
-                require(asset.credit.confirmed, "画像の利用条件を再確認してください。")
+                require(
+                    asset.credit.confirmed,
+                    f"{who}: 画像の利用条件を再確認してください。"
+                    "一覧で選び「クレジット」の確認欄にチェックを入れると書き出せます。",
+                )
                 path = str(snapshot)
         try:
             current = _probe(path, cached=index is not None)

@@ -204,6 +204,8 @@ def prepare(editor, engine):
     assert not dlg.script.acceptDrops() and not dlg.script.viewport().acceptDrops()
     dlg.findChild(QPlainTextEdit, "script").setPlainText(SCRIPT)
     assert not engine.calls
+    guide = dlg.findChild(QLabel, "confirmGuide")
+    assert guide.isVisible() and "規約を確認したら" in guide.text() and "クレジット" in guide.text()
     click(dlg, "loadSpeakers", wait=False)
     styles = dlg.findChild(QComboBox, "voiceStyle")
     wait_until(lambda: styles.count() == 2, timeout=10)

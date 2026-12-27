@@ -148,3 +148,81 @@ def test_sample_count_does_not_lose_a_whole_frame(tmp_path, monkeypatch):
     apply, _ = vv.generate(engine, p, 0, -1, "テスト", 1, tmp_path / "voice.wav")
     apply(p)
     assert p.duration == 123
+
+
+def reject(caplog, action):
+    caplog.clear()
+    with pytest.raises(vv.VoiceError) as error:
+        action()
+    # The screen keeps the fixed message. Only the log names the check.
+    assert str(error.value) == vv.INVALID
+    (record,) = caplog.records
+    assert record.name == "fmx.voicevox"
+    return record.getMessage()
+
+
+def header_reply(monkeypatch, *headers, body=b"[]"):
+    class Reply(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            for key, value in headers:
+                self.send_header(key, value)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Reply)
+    monkeypatch.setattr(vv, "PORT", server.server_port)
+    return server
+
+
+JSON_TYPE = ("Content-Type", "application/json")
+
+
+@pytest.mark.parametrize(
+    "headers,reason",
+    [
+        ([("Content-Type", "audio/x-wav"), ("Content-Length", "2")], "Content-Type is audio/x-wav"),
+        ([("Content-Type", "秘密".encode().decode("latin-1")), ("Content-Length", "2")], "Content-Type is"),
+        ([JSON_TYPE], "0 Content-Length headers"),
+        ([JSON_TYPE, ("Content-Length", "2"), ("Content-Length", "2")], "2 Content-Length headers"),
+        ([JSON_TYPE, ("Content-Length", "-2")], "Content-Length is not"),
+        ([JSON_TYPE, ("Content-Length", "0")], "Content-Length 0, limit"),
+        ([JSON_TYPE, ("Content-Length", "2"), ("Transfer-Encoding", "x")], "Transfer-Encoding is present"),
+        ([JSON_TYPE, ("Content-Length", "2"), ("Content-Encoding", "br")], "Content-Encoding is present"),
+        ([JSON_TYPE, ("Content-Length", "9")], "received 2 of 9 bytes"),
+    ],
+)
+def test_log_names_the_failed_header_check(monkeypatch, caplog, headers, reason):
+    with header_reply(monkeypatch, *headers) as server:
+        thread = Thread(target=server.serve_forever, args=(0.01,))
+        thread.start()
+        try:
+            message = reject(caplog, vv.Engine().speakers)
+        finally:
+            server.shutdown()
+            thread.join()
+    assert reason in message and "秘密" not in message
+
+
+def test_log_names_the_failed_wav_field_and_never_the_script(monkeypatch, caplog):
+    wav = signal_wav()
+    for offset, value, reason in (
+        (0, b"RIFX", "RIFF id differs"),
+        (16, b"\x12\0", "fmt chunk size is 18, expected 16"),
+        (22, b"\x02\0", "channels is 2, expected 1"),
+        (24, (48000).to_bytes(4, "little"), "sample rate is 48000, expected 24000"),
+        (36, b"LIST", "data id differs"),
+    ):
+        data = wav[:offset] + value + wav[offset + len(value) :]
+        assert reason in reject(caplog, lambda data=data: vv.duration(data))
+    assert "WAV size 10 bytes" in reject(caplog, lambda: vv.duration(wav[:10]))
+    script = "他人に見せない台本"
+    monkeypatch.setattr(vv.Engine, "_request", lambda *a, **k: b'{"kana": "' + script.encode() + b'"}')
+    message = reject(caplog, lambda: vv.Engine().synthesize(script, 1))
+    assert "unexpected JSON structure" in message and script not in caplog.text
+    monkeypatch.setattr(vv.Engine, "_request", lambda *a, **k: script.encode())
+    assert "not valid UTF-8 JSON" in reject(caplog, lambda: vv.Engine().synthesize(script, 1))
+    assert script not in caplog.text

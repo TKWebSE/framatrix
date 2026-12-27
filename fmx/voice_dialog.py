@@ -20,6 +20,10 @@ from .controls import button, combo, label, row
 from .model import Credit
 
 TERMS = "https://voicevox.hiroshiba.jp/term/"
+CONFIRM = (
+    "生成した音声は「利用条件が未確認」で登録します。話者ごとの規約を確認したら、\n"
+    "素材一覧で音声を選び「クレジット」の確認欄にチェックを入れてください。"
+)
 
 
 class VoiceDialog(QDialog):
@@ -76,6 +80,7 @@ class VoiceDialog(QDialog):
         )
         layout.addWidget(row(label("クレジット"), self.credit, self.copy))
         layout.addWidget(label("公開時は VOICEVOX の使用を明記し、各話者の利用規約も確認してください。"))
+        layout.addWidget(label(CONFIRM, "confirmGuide"))
         for title, url in (
             ("ソフトウェア利用規約", TERMS),
             ("公式入手先・話者情報", "https://voicevox.hiroshiba.jp/"),

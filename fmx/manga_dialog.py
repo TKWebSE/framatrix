@@ -217,7 +217,8 @@ class MangaDialog(QDialog):
         layout.addWidget(row(self.styles, self.load, label(" 話速"), self.speed))
         note = label(
             "生成時に台本をこの PC の VOICEVOX に渡します。エンジンのログに残る場合があります。"
-            "各話者の利用規約もご確認ください。",
+            "音声は「利用条件が未確認」で登録します。話者ごとの規約を確認したら、"
+            "生成後に素材の「クレジット」で確認欄にチェックを入れてください。",
             "hint",
         )
         note.setWordWrap(True)

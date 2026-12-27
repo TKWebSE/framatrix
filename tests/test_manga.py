@@ -66,10 +66,10 @@ def test_saved_draft_protects_images(draft, tmp_path, still):
     target = tmp_path / "out.mp4"
     target.write_bytes(b"original")
     saved.assets[0].credit = replace(saved.assets[0].credit, confirmed=False)
-    with pytest.raises(ValueError, match="再確認"):
+    with pytest.raises(ValueError, match=f"素材 1「{still.name}」.*再確認"):
         render.render(saved, target, overwrite=True)
     still.write_bytes(still.read_bytes() + b"changed")
-    with pytest.raises(ValueError, match="画像が変更"):
+    with pytest.raises(ValueError, match=f"素材 1「{still.name}」.*画像が変更"):
         render.render(template, target, overwrite=True)
     assert target.read_bytes() == b"original"
 

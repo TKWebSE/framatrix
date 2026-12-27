@@ -1,6 +1,7 @@
 """User-entered attribution. No URL lookup or clipboard write without a click."""
 
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from PySide6.QtWidgets import (
     QApplication,
@@ -16,6 +17,15 @@ from PySide6.QtWidgets import (
 
 from .controls import button, label, row
 from .model import Credit, validate_credit
+
+AMAZON = ("amazon.co.jp", "amazon.com", "amzn.to", "amzn.asia", "a.co")
+AMAZON_NAME = "【公開者名未入力・公開前に差し替え】"
+
+
+def is_amazon(url):
+    """Compare whole host labels. The URL was validated on input and is never opened."""
+    host = urlsplit(url).hostname or ""
+    return any(host == name or host.endswith("." + name) for name in AMAZON)
 
 
 def used(project):
@@ -52,6 +62,10 @@ def report(project):
         header = f"【広告・アフィリエイト】\n『{promo.title}』  {promo.genre}\n詳しくはこちら\n{url}"
         if promo.work_url and promo.work_url != promo.referral:
             header += f"\n作品ページ  {promo.work_url}"
+        if is_amazon(promo.referral):
+            # The wording that the Amazon Associates agreement asks for, minus the name.
+            header += f"\nAmazonのアソシエイトとして、{AMAZON_NAME}は適格販売により収入を得ています。"
+            warnings.append("Amazon アソシエイト表記の公開者名が未入力です")
         entries[header] = None
         if not promo.referral:
             warnings.append("紹介 URL が未入力です")

@@ -40,13 +40,17 @@ MAX_BYTES = 16 * 1024 * 1024
 # Version 3 adds caption styles: font, outline colour, shadow, glow and band colour.
 # Version 4 adds the kind of transition (wipe, slide, zoom and so on) beside the dissolve.
 # Version 5 adds talking character pictures (立ち絵): variants, lip sync, blinks and motions.
-NEWEST = 5
+# Version 6 adds caption motion: how a caption enters and leaves, and over how many frames.
+NEWEST = 6
 CAPTION_STYLE = {
     name: Clip.__dataclass_fields__[name].default
     for name in ("font", "outline_color", "shadow", "shadow_color", "glow", "glow_color", "box_color")
 }
 TRANSITION_STYLE = {"transition_kind": Clip.__dataclass_fields__["transition_kind"].default}
-OPTIONAL = {**CAPTION_STYLE, **TRANSITION_STYLE}
+MOTION_STYLE = {
+    name: Clip.__dataclass_fields__[name].default for name in ("text_in", "text_out", "text_frames")
+}
+OPTIONAL = {**CAPTION_STYLE, **TRANSITION_STYLE, **MOTION_STYLE}
 
 
 def check_path(value):
@@ -469,11 +473,23 @@ def _transitioned(project):
     )
 
 
+def _moving(project):
+    """True if any caption sets motion, which the version 5 schema does not have."""
+    return any(
+        getattr(c, name) != default
+        for t in project.tracks
+        for c in t.clips
+        for name, default in MOTION_STYLE.items()
+    )
+
+
 def project_bytes(project):
     validate(project)
     record = asdict(project)
     # Only the file carries the newer number. In memory every project has version 1.
-    if _animated(project):
+    if _moving(project):
+        record["version"] = 6
+    elif _animated(project):
         record["version"] = 5
     elif _transitioned(project):
         record["version"] = 4

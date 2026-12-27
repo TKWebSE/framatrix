@@ -43,6 +43,25 @@ class Key:
     opacity: float
 
 
+# How a clip with a transition enters over the preceding shot. Labels are shown in the inspector.
+TRANSITIONS = {
+    "dissolve": "ディゾルブ（重ねて徐々に）",
+    "dip_black": "暗転（黒をはさむ）",
+    "dip_white": "ホワイトアウト（白をはさむ）",
+    "wipe_from_left": "ワイプ（左から）",
+    "wipe_from_right": "ワイプ（右から）",
+    "wipe_from_top": "ワイプ（上から）",
+    "wipe_from_bottom": "ワイプ（下から）",
+    "slide_from_right": "スライドイン（右から）",
+    "slide_from_left": "スライドイン（左から）",
+    "slide_from_bottom": "スライドイン（下から）",
+    "slide_from_top": "スライドイン（上から）",
+    "zoom_in": "ズームイン（小さく現れる）",
+    "zoom_out": "ズームアウト（大きく現れる）",
+    "iris": "円形に広がる",
+}
+
+
 @dataclass
 class Clip:
     asset: int | None = None
@@ -85,7 +104,9 @@ class Clip:
     out_max: float = 1.0
     transition_gain: float = 0.0
     transition_max: float = 1.0
-    # Talking character picture (立ち絵), version 4 of the file format. None for every other clip.
+    # Version 4 of the file format. The default is the dissolve that older files describe.
+    transition_kind: str = "dissolve"
+    # Talking character picture (立ち絵), version 5 of the file format. None for every other clip.
     portrait: Portrait | None = None
 
     @property
@@ -296,11 +317,15 @@ def validate(p):
             for v, name in (
                 (c.fade_in, "フェードイン"),
                 (c.fade_out, "フェードアウト"),
-                (c.transition, "ディゾルブ"),
+                (c.transition, "切り替えの長さ"),
             ):
                 number(v, 0, c.length, True, name, " f（クリップの長さまで）")
             for v in (c.in_gain, c.out_gain, c.in_max, c.out_max, c.transition_gain, c.transition_max):
                 number(v, 0, 1, name="フェードの途中値")
+            require(
+                type(c.transition_kind) is str and c.transition_kind in TRANSITIONS,
+                "切り替えの種類が見つかりません",
+            )
             number(c.size, 6, 600, True, "文字サイズ")
             number(c.outline, 0, 40, True, "縁取り")
             number(c.shadow, 0, 40, True, "影の距離")
@@ -320,7 +345,7 @@ def validate(p):
                 number(k.opacity, 0, 1, name="不透明度")
             if c.portrait is not None:
                 portraits.check(p, track, c, number, require, string)
-        # A dissolve overlays a preceding shot, without consuming hidden source handles.
+        # A transition overlays a preceding shot, without consuming hidden source handles.
         for i, c in enumerate(track.clips):
             if c.transition:
                 boundary = c.start
@@ -332,7 +357,7 @@ def validate(p):
                         break
                 require(
                     boundary >= c.start + c.transition,
-                    "ディゾルブの長さだけ同じトラックで先に配置したクリップと重ねてください",
+                    "切り替えの長さだけ同じトラックで先に配置したクリップと重ねてください",
                 )
 
 

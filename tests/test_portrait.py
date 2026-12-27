@@ -192,7 +192,7 @@ def test_file_round_trip_and_version(tmp_path, faces, speech):
     path = tmp_path / "立ち絵.fmx"
     save(p, path)
     record = json.loads(path.read_text("utf-8"))
-    assert record["version"] == 4
+    assert record["version"] == 5
     assert record["tracks"][1]["clips"][0]["portrait"]["motions"][0]["kind"] == "bounce"
     assert "portrait" not in record["tracks"][3]["clips"][0]
     assert load(path) == p
@@ -202,12 +202,12 @@ def test_file_round_trip_and_version(tmp_path, faces, speech):
     old = tmp_path / "古い版.fmx"
     old.write_text(json.dumps(record, ensure_ascii=False), "utf-8")
     assert load(old) == p  # Older numbers are read; only the writer picks the number.
-    record["version"] = 5
+    record["version"] = 6
     newer = tmp_path / "新しい版.fmx"
     newer.write_text(json.dumps(record, ensure_ascii=False), "utf-8")
     with pytest.raises(ValueError, match="新しい版"):
         load(newer)
-    record["version"] = 4
+    record["version"] = 5
     record["tracks"][1]["clips"][0]["portrait"]["extra"] = 1
     odd = tmp_path / "余計な項目.fmx"
     odd.write_text(json.dumps(record, ensure_ascii=False), "utf-8")

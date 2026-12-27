@@ -13,7 +13,7 @@ from fractions import Fraction
 from pathlib import Path
 from threading import Event, Lock, Thread
 
-from PySide6.QtCore import QRectF, Qt
+from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFontMetricsF, QImage, QPainter, QPainterPath, QPen
 
 from . import fonts, media, storage
@@ -194,39 +194,110 @@ def _caption(q, c):
     q.fillPath(text, QColor(c.color))
 
 
-def gain(c, n):
+def _ramp(count, elapsed, base, top):
+    return base + (top - base) * min(1, elapsed / count)
+
+
+def gain(c, n, transition=True):
+    """Opacity and volume factor of fades. Only a dissolve fades the picture in by itself."""
     result = 1.0
     for count, elapsed, base, top in (
         (c.fade_in, n, c.in_gain, c.in_max),
         (c.fade_out, c.length - n, c.out_gain, c.out_max),
-        (c.transition, n, c.transition_gain, c.transition_max),
+        (c.transition if transition else 0, n, c.transition_gain, c.transition_max),
     ):
         if count:
-            result *= base + (top - base) * min(1, elapsed / count)
+            result *= _ramp(count, elapsed, base, top)
     return result
+
+
+def progress(c, n):
+    """How far the transition has come at local frame n, 0 to 1, or None outside it."""
+    if not c.transition or n >= c.transition:
+        return None
+    return _ramp(c.transition, n, c.transition_gain, c.transition_max)
+
+
+def _ease(t):
+    return t * t * (3 - 2 * t)
+
+
+DIPS = {"dip_black": "#000000", "dip_white": "#ffffff"}
+# Wipes: the way the edge travels. Slides: where the incoming shot starts, in frame sizes.
+WIPES = {
+    "wipe_from_left": (1, 0),
+    "wipe_from_right": (-1, 0),
+    "wipe_from_top": (0, 1),
+    "wipe_from_bottom": (0, -1),
+}
+SLIDES = {
+    "slide_from_right": (1, 0),
+    "slide_from_left": (-1, 0),
+    "slide_from_bottom": (0, 1),
+    "slide_from_top": (0, -1),
+}
 
 
 def _paint(q, p, c, n, image):
     k = pose(c, n)
+    kind = c.transition_kind
+    t = progress(c, n)
+    if kind == "dissolve" or t is None:
+        kind, t = "dissolve", 1.0
+    e = _ease(t)
+    opacity = k.opacity * gain(c, n, transition=kind == "dissolve")
+    scale = k.scale
+    dx = dy = 0.0
     move = portraits.movement(c.portrait, n, p.height)
     q.save()
     try:
-        x = k.x
+        if kind in DIPS:
+            # The colour rises over the outgoing picture, then clears from the incoming one.
+            if t < 0.5:
+                opacity = 0.0
+        elif kind in WIPES:
+            ux, uy = WIPES[kind]
+            w, h = p.width, p.height
+            x = 0 if ux >= 0 else w * (1 - e)
+            y = 0 if uy >= 0 else h * (1 - e)
+            q.setClipRect(QRectF(x, y, w * e if ux else w, h * e if uy else h))
+        elif kind in SLIDES:
+            ux, uy = SLIDES[kind]
+            dx, dy = ux * p.width * (1 - e), uy * p.height * (1 - e)
+        elif kind == "zoom_in":
+            scale *= 0.6 + 0.4 * e
+            opacity *= t
+        elif kind == "zoom_out":
+            scale *= 1.4 - 0.4 * e
+            opacity *= t
+        elif kind == "iris":
+            radius = e * (p.width**2 + p.height**2) ** 0.5 / 2
+            circle = QPainterPath()
+            circle.addEllipse(QPointF(p.width / 2, p.height / 2), radius, radius)
+            q.setClipPath(circle)
         if move.side and image is not None:
             # Far enough that even a rotated picture is fully outside the frame.
             factor = (max if c.cover else min)(p.width / image.width(), p.height / image.height())
-            reach = math.hypot(image.width(), image.height()) * factor * k.scale * move.grow / 2
-            x += portraits.offstage(move.side, k.x, reach, p.width)
-        q.translate(p.width / 2 + x, p.height / 2 + k.y - move.lift)
+            reach = math.hypot(image.width(), image.height()) * factor * scale * move.grow / 2
+            dx += portraits.offstage(move.side, k.x + dx, reach, p.width)
+        q.save()
+        q.translate(p.width / 2 + k.x + dx, p.height / 2 + k.y + dy - move.lift)
         q.rotate(c.rotation + move.turn)
-        q.scale(k.scale * move.grow, k.scale * move.grow)
-        q.setOpacity(k.opacity * gain(c, n))
+        q.scale(scale * move.grow, scale * move.grow)
+        q.setOpacity(opacity)
         if image is None:
             _caption(q, c)
         else:
             factor = (max if c.cover else min)(p.width / image.width(), p.height / image.height())
             w, h = image.width() * factor, image.height() * factor
             q.drawImage(QRectF(-w / 2, -h / 2, w, h), image)
+        q.restore()
+        if kind in DIPS:
+            # Covers everything below this clip, so the cut sits hidden inside the colour.
+            veil = QColor(DIPS[kind])
+            veil.setAlphaF(max(0.0, min(1.0, 1 - abs(2 * t - 1))))
+            q.setOpacity(1.0)
+            q.fillRect(QRectF(0, 0, p.width, p.height), veil)
     finally:
         q.restore()
 

@@ -34,6 +34,7 @@ from .modes import ModeDialog, mode_name, over_short_limit
 from .preview import ProxyCache, source_identity
 from .style import STYLE
 from .timeline import Timeline, timecode
+from .voice_dialog import VoiceDialog
 
 FILTER = "メディア (" + " ".join("*" + x for x in sorted(storage.MEDIA)) + ")"
 PROJECT = "FRAMATRIX (*.fmx)"
@@ -88,6 +89,7 @@ class MainWindow(QMainWindow):
         self.file_revision = None
         self.lane, self.index = -1, -1
         self.frame = 0
+        self.voice_dialog = None
         self.job = self.pending = None
         self.closing = False
         self.found = {}  # Source path -> usable, so edits do not re-check every file.
@@ -255,6 +257,7 @@ class MainWindow(QMainWindow):
                 button("一覧から外す", "removeMedia", self.remove_asset),
             ),
             button("＋ タイムラインに配置", "addClip", self.add),
+            button("＋ VOICEVOX ナレーション", "voicevox", self.narrate),
             label("プロジェクト", "panelTitle"),
             row(self.sizes, self.fps, label("fps", "hint")),
             row(label("背景色", "hint"), None, self.background),
@@ -437,6 +440,17 @@ class MainWindow(QMainWindow):
                 self.message(f"保存しました   {path}")
         except (ValueError, OSError) as e:
             self.warn(e)
+
+    def narrate(self):
+        self.autoplay = False
+        self.player.pause()
+        dialog = self.voice_dialog = VoiceDialog(self, Worker)
+        dialog.finished.connect(self.voice_finished)
+        dialog.open()
+
+    def voice_finished(self):
+        self.voice_dialog.deleteLater()
+        self.voice_dialog = None
 
     def import_files(self):
         paths, _ = QFileDialog.getOpenFileNames(self, "素材を取り込む", "", FILTER)
@@ -951,6 +965,10 @@ class MainWindow(QMainWindow):
                 self.message(f"書き出しました   {path}")
 
     def closeEvent(self, event):
+        if self.voice_dialog is not None:
+            self.voice_dialog.reject()
+            event.ignore()
+            return
         if not self.closing and not self.discard():
             event.ignore()
             return

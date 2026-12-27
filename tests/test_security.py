@@ -330,6 +330,12 @@ def test_no_network_remote_ipc_or_shell_entry_points():
             else:
                 continue
             for module in imports:
+                if source.name == "voicevox.py" and module in {
+                    "http.client.HTTPConnection",
+                    "http.client.HTTPException",
+                    "socket.SHUT_RDWR",
+                }:
+                    continue  # Direct loopback client only. See test_voicevox.py.
                 assert not any(module == name or module.startswith(name + ".") for name in forbidden), (
                     source,
                     module,

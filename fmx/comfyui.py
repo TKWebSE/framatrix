@@ -568,7 +568,8 @@ def credit(history, video, generated=True):
 
 def _encode(footage, folder, target):
     for i, png in enumerate(footage.frames):
-        (folder / f"frame-{i:02d}.png").write_bytes(png)
+        with storage.scratch_writer(folder / f"frame-{i:02d}.png") as out:
+            out.write(png)
     media.run(
         "ffmpeg",
         [
@@ -656,7 +657,7 @@ def publish(engine, project, frame, lane, item, filename):
             return place, (lane, len(trial.project.tracks[lane].clips) - 1)
 
         with storage.output(project, picture_path, ".png", False) as partial:
-            with partial.open("xb") as out:
+            with storage.scratch_writer(partial) as out:
                 out.write(still.png)
                 out.flush()
                 os.fsync(out.fileno())

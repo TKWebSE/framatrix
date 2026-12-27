@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import fonts
-from .model import Key, pose, require, trim
+from .model import TRANSITIONS, Key, pose, require, trim
 from .workbench_style import TOKENS
 
 
@@ -222,6 +222,7 @@ def combo(options, name):
             "keys": "キーフレームへ移動",
             "font": "字幕のフォント",
             "captionPreset": "字幕のスタイル",
+            "transition_kind": "切り替えの種類",
         }.get(name, name)
     )
     widget.addItems(options)
@@ -395,8 +396,18 @@ class Inspector(QWidget):
         put("再生速度  ×", "speed", 0.25, 4, 0.05, 3)
         put("フェードイン  f", "fade_in", 0, 5184000)
         put("フェードアウト  f", "fade_out", 0, 5184000)
-        put("ディゾルブ  f", "transition", 0, 5184000)
-        hint = label("0 でカット。先行クリップと重ねる長さをフレーム単位で指定します。", "hint")
+        put("切り替え  f", "transition", 0, 5184000)
+        kinds = combo([], "transition_kind")
+        for key, title in TRANSITIONS.items():
+            kinds.addItem(title, key)
+        kinds.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        kinds.setMinimumContentsLength(8)
+        put("切り替えの種類", "transition_kind", widget=kinds)
+        hint = label(
+            "0 でカット。先行クリップと重ねる長さをフレーム単位で指定し、種類を選びます。"
+            "音声はどの種類でも後のクリップがフェードインします。",
+            "hint",
+        )
         hint.setWordWrap(True)
         form.addRow(hint)
         form = page("変形")
@@ -528,7 +539,10 @@ class Inspector(QWidget):
                 data = w.text()
             elif isinstance(w, QComboBox):
                 data = w.currentData()
-                require(data is not None, "フォントを選んでください")
+                require(
+                    data is not None,
+                    "フォントを選んでください" if name == "font" else "種類を選んでください",
+                )
             else:
                 data = w.value()
                 if abs(data - getattr(c, name)) < 0.00000051:

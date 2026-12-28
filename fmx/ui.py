@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPlainTextEdit,
     QProgressBar,
@@ -30,7 +31,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import credits, demo, media, render, storage
+from . import clip_actions, credits, demo, media, render, storage
 from .controls import Inspector, Screen, button, combo, label, row, spin
 from .manga_dialog import MangaDialog
 from .model import KINDS, TITLES, Clip, History, Project, Track, require, resize, retime, split, trim
@@ -107,6 +108,7 @@ TYPING = (QLineEdit, QPlainTextEdit, QAbstractSpinBox, QComboBox)
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
+        self.copied_clips = None
         self.history = History(Project())
         self.saved, self.path = self.project, None
         self.file_revision = None
@@ -355,6 +357,27 @@ class MainWindow(QMainWindow):
     def editor(self):
         self.timeline = Timeline()
         self.timeline.selected.connect(self.select)
+        self.timeline.extend_selection.connect(self.extend_selection)
+        self.clip_menu = QMenu(self)
+        self.clip_menu.setObjectName("clipMenu")
+        self.clip_button = button(
+            "クリップ ▾",
+            "clipActions",
+            self.show_clip_menu,
+            "Ctrl＋クリックで複数選択。コピー・貼り付け・複製・詰めて削除",
+        )
+        for title, key, method in (
+            ("コピー", "Ctrl+C", "copy_clips"),
+            ("貼り付け", "Ctrl+V", "paste_clips"),
+            ("複製", "Ctrl+D", "duplicate_clips"),
+            ("詰めて削除（全トラック）", "Shift+Delete", "ripple_delete"),
+        ):
+            action = self.clip_menu.addAction(f"{title}\t{key}")
+            action.setObjectName(method)
+            action.triggered.connect(getattr(self, method))
+            QShortcut(
+                QKeySequence(key), self, activated=lambda name=method: self.single_key(name, (QListWidget,))
+            )
         self.timeline.toggle.connect(self.toggle_track)
         self.timeline.seek.connect(self.seek)
         self.timeline.edited.connect(self.drag)
@@ -389,6 +412,7 @@ class MainWindow(QMainWindow):
                 button("SRT", "srt", self.subtitles, "SRT 字幕の取り込み・書き出し・自動文字起こし"),
                 button("分割", "splitClip", self.cut),
                 button("削除", "deleteClip", self.delete_clip),
+                self.clip_button,
                 self.position,
                 self.snap,
                 self.waves,
@@ -448,6 +472,7 @@ class MainWindow(QMainWindow):
             require(saved == p, "生成後にプロジェクトが変更されました。開き直してください。")
         self.preview_cache.clear()
         self.history = History(p)
+        self.copied_clips = None
         self.path, self.saved = path, p
         self.file_revision = revision
         self.found.clear()
@@ -883,7 +908,90 @@ class MainWindow(QMainWindow):
 
         self.edit(operation)
 
+    def show_clip_menu(self):
+        for action in self.clip_menu.actions():
+            if action.objectName() == "paste_clips":
+                enabled = self.copied_clips is not None
+            else:
+                enabled = self.current is not None
+                if action.objectName() == "ripple_delete":
+                    enabled = enabled and not self.timeline.extra
+            action.setEnabled(enabled)
+        self.clip_menu.popup(self.clip_button.mapToGlobal(self.clip_button.rect().bottomLeft()))
+
+    def clip_selection(self):
+        if self.current is None:
+            return set()
+        return self.timeline.extra | {(self.lane, self.index)}
+
+    def extend_selection(self, lane, index):
+        selected = self.clip_selection()
+        key = (lane, index)
+        if key in selected:
+            selected.remove(key)
+            primary = (self.lane, self.index)
+            key = primary if primary in selected else min(selected, default=(lane, -1))
+        else:
+            selected.add(key)
+        self.select(*key)
+        self.timeline.extra = selected - {key}
+        self.timeline.viewport().update()
+        self.message(
+            f"{len(selected)} 件を選択中　Ctrl+C でコピー、Ctrl+D で複製"
+            if selected
+            else "選択を解除しました"
+        )
+
+    def copy_clips(self):
+        if not self.current:
+            return self.message("コピーするクリップを選択してください")
+        self.copied_clips = clip_actions.capture(self.project, self.clip_selection())
+        self.message(f"{len(self.copied_clips.items)} 件をコピーしました。再生位置に貼り付けできます")
+
+    def paste_clips(self):
+        if self.copied_clips is None:
+            return self.message("先にクリップをコピーしてください")
+        self.place_clips(self.copied_clips, self.frame, self.lane)
+
+    def duplicate_clips(self):
+        if not self.current:
+            return self.message("複製するクリップを選択してください")
+        copied = clip_actions.capture(self.project, self.clip_selection())
+        start = copied.duplicate_at
+        if start <= copied.start:
+            return self.message("切り替え元も一緒に選択して複製してください")
+        self.place_clips(copied, start, -1)
+
+    def place_clips(self, copied, start, lane):
+        placed = []
+
+        def apply(p):
+            placed.extend(clip_actions.place(p, copied, start, lane))
+
+        if self.edit(apply, head=start):
+            primary = min(placed, key=lambda pos: self.project.tracks[pos[0]].clips[pos[1]].start)
+            self.select(*primary)
+            self.timeline.extra = set(placed) - {primary}
+            self.message(f"{len(placed)} 件を配置しました　開始 {start} f")
+
+    def ripple_delete(self):
+        if not self.current or self.timeline.extra:
+            return self.message("詰める区間を指定するクリップを1つ選んでください")
+        project = self.project
+        start, end = self.current.start, self.current.end
+        count = sum(c.start < end and c.end > start for track in project.tracks for c in track.clips)
+        if (
+            self.ask(
+                f"全トラックで {start} f から {end} f の直前まで（{end - start} f）を詰めて削除しますか？\n"
+                f"非表示・ミュートを含む {count} 件が削除または短縮され、後続のクリップが前に移動します。"
+            )
+            and self.project is project
+        ):
+            self.edit(lambda p: clip_actions.ripple(p, start, end), (self.lane, -1), start)
+
     def delete_clip(self):
+        if self.timeline.extra:
+            return self.message("削除するクリップを1つ選んでください")
         if self.current:
             self.edit(lambda p: p.tracks[self.lane].clips.pop(self.index), (self.lane, -1))
 

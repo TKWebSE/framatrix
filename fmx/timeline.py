@@ -24,6 +24,7 @@ def timecode(frame, fps):
 
 class Timeline(QAbstractScrollArea):
     selected = Signal(int, int)
+    extend_selection = Signal(int, int)
     seek = Signal(int)
     toggle = Signal(int)
     edited = Signal(int, int, int, int, str)
@@ -35,6 +36,7 @@ class Timeline(QAbstractScrollArea):
         self.setAccessibleName("タイムライン")
         self.setAccessibleDescription("左右キーでフレーム移動。クリップはドラッグで移動・トリム。")
         self.project = None
+        self.extra = set()
         self.lane, self.clip, self.head = -1, -1, 0
         self.zoom = 3.0
         self.snapping = True
@@ -49,13 +51,14 @@ class Timeline(QAbstractScrollArea):
         self.setMinimumHeight(150)  # Ruler and three track rows.
         self.setMouseTracking(True)
         self.setToolTip(
-            "目盛りをクリックして移動。クリップ中央で移動、両端でトリム。左端の丸で表示・消音を切替。"
+            "Ctrl＋クリックでコピーするクリップを複数選択。目盛りをクリックして移動。クリップ中央で移動、両端でトリム。左端の丸で表示・消音を切替。"
         )
 
     def sync(self, project, lane, clip):
         if project is not self.project:
             self.drag = None
             self.overview.forget()
+        self.extra.clear()
         self.project, self.lane, self.clip = project, lane, clip
         self.bounds()
         self.viewport().update()
@@ -189,7 +192,7 @@ class Timeline(QAbstractScrollArea):
                 r = self.rect(i, c)
                 if r.right() < self.left or r.left() > w:
                     continue
-                chosen = (i, j) == (self.lane, self.clip)
+                chosen = (i, j) == (self.lane, self.clip) or (i, j) in self.extra
                 held = self.drag and self.drag[0] != "seek" and self.drag[1:3] == (i, j)
                 hot = self.hover is not None and self.hover[1:] == (i, j)
                 fill = QColor(tone)
@@ -485,6 +488,9 @@ class Timeline(QAbstractScrollArea):
             hit = self.clip_at(lane, x, y, e.modifiers())
             if hit:
                 mode, j = hit
+                if e.modifiers() & Qt.KeyboardModifier.ControlModifier:
+                    self.extend_selection.emit(lane, j)
+                    return
                 c = self.project.tracks[lane].clips[j]
                 self.selected.emit(lane, j)
                 self.drag = (mode, lane, j, x, lane, c.end if mode == "right" else c.start)

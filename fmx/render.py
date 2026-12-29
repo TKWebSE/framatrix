@@ -469,7 +469,7 @@ class _Lips:
         return samples
 
 
-def _lip_assets(p, index):
+def _lip_assets(p, index, end=None):
     """Narration read by talking characters shown at a paused frame (all of it for export)."""
     found = set()
     for t in p.tracks:
@@ -478,13 +478,13 @@ def _lip_assets(p, index):
         for c in t.clips:
             if c.portrait is None or not portraits.lip_syncs(c.portrait):
                 continue
-            if index is not None and not c.start <= index < c.end:
+            if index is not None and (c.end <= index or c.start >= (end or index + 1)):
                 continue
             lo = 0 if index is None else index - portraits.BLOCK - portraits.NEIGHBOURS - _Lips.frames
             hi = (
                 p.duration
                 if index is None
-                else index + portraits.BLOCK + portraits.NEIGHBOURS + _Lips.frames
+                else (end or index) + portraits.BLOCK + portraits.NEIGHBOURS + _Lips.frames
             )
             found |= {v.asset for v in portraits.voices(p, c.portrait) if v.start < hi and v.end > lo}
     return found
@@ -639,14 +639,14 @@ _probes_lock = Lock()
 
 
 def _probe(path, cached):
-    """Paused seeks reuse ffprobe results while the file keeps its identity, size and time."""
+    """Paused seeks and playback windows reuse probes until the file revision changes."""
     if not cached:
         return media.probe(path)
     try:
         info = media.source(path).stat()
     except (FileNotFoundError, NotADirectoryError):  # Removed after the check.
         raise ValueError(f"素材が見つかりません: {path}\n移動した場合は再リンクしてください") from None
-    key = (path, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+    key = (path, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
     with _probes_lock:
         hit = _probes.get(key)
         if hit is not None:
@@ -660,16 +660,25 @@ def _probe(path, cached):
     return asset
 
 
-def _refresh(p, cancel, index=None, scratch=None):
-    # A still frame (index given) may reuse probes. Export (index None) always probes again.
+def _refresh(p, cancel, index=None, scratch=None, *, window=None):
+    # Keep the audio lead-in used by _sound and the narration neighbours read by _Lips.
+    # Exports and whole proxies always probe every used file.
+    def needed(c):
+        if window is None:
+            return index is None or c.start <= index < c.end
+        first, last = window
+        lead = 2 * p.fps if p.assets[c.asset].audio else 0
+        return c.start < last and c.end > first - lead
+
+    lips = _lip_assets(p, *window) if window else _lip_assets(p, index)
     used = {
         i
         for t in p.tracks
         if not t.muted
         for c in t.clips
-        if c.asset is not None and (index is None or c.start <= index < c.end)
+        if c.asset is not None and needed(c)
         for i in portraits.pictures(c)
-    } | _lip_assets(p, index)
+    } | lips
     missing = []
     for i in sorted(used):
         _check(cancel)
@@ -691,7 +700,7 @@ def _refresh(p, cancel, index=None, scratch=None):
                 )
                 path = str(snapshot)
         try:
-            current = _probe(path, cached=index is not None)
+            current = _probe(path, cached=index is not None or window is not None)
         except ValueError as error:
             missing.append((p.assets[i].path, error))
             continue

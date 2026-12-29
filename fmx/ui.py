@@ -798,7 +798,7 @@ class MainWindow(QMainWindow):
         if not p.duration:
             self.screen.display(QImage())
         if p.duration:
-            self.timer.start(75)
+            self.timer.start(0)  # Draw on the next event loop turn. Only scrubbing needs debounce.
 
     def list_assets(self, recheck=False):
         """Check files only for new or relinked sources, or on request (window activation)."""
@@ -1069,6 +1069,10 @@ class MainWindow(QMainWindow):
         self.waiting = False
         if self.proxy:
             self.player.pause()
+        if self.pending and self.pending[0] == "静止画":
+            self.pending = None
+        if self.job and self.job.kind in BACKGROUND:
+            self.job.stop.set()  # Do not publish an outdated picture during the seek debounce.
         self.show_position(index)
         # Do not issue a second native seek while the first one is decoding.
         # Render paused frames exactly, and reposition the player only on play.
@@ -1230,11 +1234,12 @@ class MainWindow(QMainWindow):
                 "プレビュー生成",
                 lambda stop, report: (
                     path,
-                    self.preview_cache.render_window(p, path, w, n, FIRST_BLOCKS, stop, report),
+                    self.preview_cache.render_window(p, path, w, n, FIRST_BLOCKS, stop, report, limit=3),
                 ),
             )
         else:
             self.start_player()
+            self.read_ahead()
 
     def start_player(self):
         position = self.frame - self.proxy_range[0]
@@ -1319,6 +1324,9 @@ class MainWindow(QMainWindow):
             request, self.pending = self.pending, None
             return self.launch(*request)
         self.busy()
+        if job.kind in BACKGROUND and job.stop.is_set() and self.player.isPlaying():
+            # Play was pressed again before a cancelled seek/read-ahead finished.
+            return self.read_ahead()
         if job.kind == "先読み":
             if self.waiting:
                 if self.ahead:
@@ -1328,6 +1336,9 @@ class MainWindow(QMainWindow):
                     return self.warn(job.error)
                 return self.message("停止しました")
             return
+        if job.kind == "プレビュー生成" and job.stop.is_set() and job.result:
+            self.remove(job.result[0])
+            return self.message("中止しました")
         if isinstance(job.error, render.Cancelled) or (
             job.stop.is_set() and job.kind in ("静止画", "取り込み", "再リンク")
         ):

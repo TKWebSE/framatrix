@@ -164,10 +164,22 @@ def _join(p, path, manifest, w, cancel, first, last):
     return float(peak.group(1)) if peak else None
 
 
+class _WindowStop:
+    """Shared by the compositor and its FFmpeg watchdogs. Start the clock in the worker."""
+
+    def __init__(self, cancel, seconds):
+        self.cancel = cancel
+        self.deadline = time.monotonic() + seconds
+
+    def is_set(self):
+        return (self.cancel and self.cancel.is_set()) or time.monotonic() >= self.deadline
+
+
 class ProxyCache:
     """Only window-private filenames, never user-provided concat paths or expressions."""
 
     seconds = 10
+    window_timeout = 120
     max_segments = 180
     max_bytes = 512 * 1024 * 1024
 
@@ -222,7 +234,17 @@ class ProxyCache:
         first playback waits for one block only, and a timeline played before plays on.
         Returns (peak, source identity, first frame, end frame)."""
         require(fresh >= 1 and 1 <= limit <= self.max_segments, "プレビュー区間の指定が不正です")
-        return self._render(project, path, w, cancel, progress, (frame, fresh, limit))
+        stop = _WindowStop(cancel, self.window_timeout)
+        try:
+            return self._render(project, path, w, stop, progress, (frame, fresh, limit))
+        except render.Cancelled:
+            if not stop.is_set():
+                raise
+            render._check(cancel)  # An explicit stop takes precedence over a timeout.
+            raise ValueError(
+                f"プレビューの準備が {self.window_timeout} 秒を超えました。"
+                "プレビュー画質を下げるか、重いトラックを非表示にして再生してください。"
+            ) from None
 
     def _cached(self, key):
         with self.lock:
@@ -244,7 +266,6 @@ class ProxyCache:
         require(p.duration, "タイムラインにクリップがありません")
         render._check(cancel)
         before = source_identity(p)
-        render._refresh(p, cancel)
         block = p.fps * self.seconds
         # Avoid unbounded manifests/process launches on very long timelines.
         if window is None and (p.duration + block - 1) // block > self.max_segments:
@@ -267,6 +288,7 @@ class ProxyCache:
         else:
             frame, fresh, limit = window
             start = min(max(0, frame), p.duration - 1) // block * block
+        startup = fresh == 1
         plan = []
         while start < p.duration and (limit is None or len(plan) < limit):
             render._check(cancel)
@@ -274,12 +296,18 @@ class ProxyCache:
             key = _key(p, w, start, end, identities)
             hit = self._cached(key)
             if hit is None and fresh is not None:
-                if not fresh:
+                # A cached first block must not wait for the first *uncached* block.
+                # Read-ahead (fresh > 1) can still fill gaps while the current section plays.
+                if not fresh or (startup and plan):
                     break
                 fresh -= 1
             plan.append((start, end, key, hit))
             start = end
         first, last = plan[0][0], plan[-1][1]
+        # Plan from immutable timeline metadata and source identities before probing. Only
+        # inspect sources that can affect this window. Full proxies still check every source.
+        render._refresh(p, cancel, window=(first, last) if window else None)
+        render._check(cancel)
         total = sum(end - start for start, end, _, hit in plan if hit is None)
         chosen, generated = [], {}
         manifest = self.folder / (uuid4().hex + ".txt")
@@ -314,6 +342,9 @@ class ProxyCache:
             # Newlines and apostrophes in users' source paths never reach the manifest.
             manifest.write_text("".join(f"file '{hit[0].name}'\n" for _, hit in chosen), encoding="ascii")
             require(before == source_identity(p), "生成中に素材が変更されました")
+            if progress and not total:
+                progress(95)
+            render._check(cancel)
             peak = _join(p, path, manifest, w, cancel, first, last)
             output_created = True
             require(before == source_identity(p), "生成中に素材が変更されました")

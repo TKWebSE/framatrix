@@ -1,10 +1,10 @@
 """Timeline edits performed inside one History.apply transaction."""
 
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from . import storage
-from .model import Asset, Clip, require, trim
+from .model import Asset, Clip, require, transition_covered, trim
 from .portrait import pictures
 
 
@@ -21,10 +21,14 @@ class ClipCopy:
 
     @property
     def duplicate_at(self):
+        end = max(c.end for _, c in self.items)
+        # One shared translation preserves sync. Never pull other tracks into the original.
+        if len(self.tracks) > 1:
+            return end
         # An incoming transition needs a lower clip beneath its first frames.
         first = self.start
         overlap = max(c.transition for _, c in self.items if c.start == first)
-        return max(c.end for _, c in self.items) - overlap
+        return end - overlap
 
 
 def capture(p, selection):
@@ -42,6 +46,24 @@ def capture(p, selection):
             if ref is not None:
                 sources[ref] = deepcopy(p.assets[ref])
     return ClipCopy(tuple(items), tracks, sources, (p.width, p.height, p.fps))
+
+
+def plan_duplicate(p, copied):
+    """Return a proposed copy and how many unsupported transitions need consent to cut."""
+    if len(copied.tracks) == 1 or not any(c.transition for _, c in copied.items):
+        return copied, 0
+    delta = copied.duplicate_at - copied.start
+    lower = {lane: list(p.tracks[lane].clips) for lane in copied.tracks}
+    items = []
+    cuts = 0
+    for lane, clip in copied.items:
+        shifted = replace(clip, start=clip.start + delta)
+        if clip.transition and not transition_covered(shifted, lower[lane]):
+            clip = replace(clip, transition=0, transition_gain=0.0, transition_max=1.0)
+            cuts += 1
+        items.append((lane, clip))
+        lower[lane].append(shifted)
+    return replace(copied, items=tuple(items)), cuts
 
 
 def place(p, copied, start, lane=-1):
@@ -69,6 +91,26 @@ def place(p, copied, start, lane=-1):
         track.clips.append(clip)
     storage.project_bytes(p)  # Check transitions, timeline limits and saveability before committing.
     return placed
+
+
+def ripple_prompt(p, start, end):
+    count = 0
+    transition = bgm = False
+    for track in p.tracks:
+        for clip in track.clips:
+            if clip.start < end and start < clip.end:
+                count += 1
+                bgm |= track.kind == "bgm"
+                transition |= bool(clip.transition and start < clip.start + clip.transition)
+    lines = [
+        f"全トラックで {start} f から {end} f の直前まで（{end - start} f）を詰めて削除しますか？",
+        f"非表示・ミュートを含む {count} 件が削除または短縮され、後続のクリップが前に移動します。",
+    ]
+    if transition:
+        lines.append("切り替え区間を含みます。切り替えの途中で映像が飛ぶことがあります。")
+    if bgm:
+        lines.append("BGM も同じ区間が削除され、つなぎ目で音が飛ぶことがあります。")
+    return "\n".join(lines)
 
 
 def ripple(p, start, end):

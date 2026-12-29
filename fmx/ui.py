@@ -104,6 +104,13 @@ class Worker(QThread):
 
 TYPING = (QLineEdit, QPlainTextEdit, QAbstractSpinBox, QComboBox)
 
+# Jobs that run while the user keeps editing or watching: a paused frame, and the next
+# section of the preview rendered during playback. Any other job blocks the editor.
+BACKGROUND = ("静止画", "先読み")
+# Uncached 10-second blocks rendered per preview section: one before the first picture,
+# then more in each read-ahead while the previous section plays.
+FIRST_BLOCKS, MOST_BLOCKS = 1, 6
+
 
 class MainWindow(QMainWindow):
     def __init__(self):
@@ -136,6 +143,10 @@ class MainWindow(QMainWindow):
         self.player.setVideoSink(self.sink)
         self.autoplay = False
         self.proxy_identity = None
+        self.proxy_range = None  # (first frame, end frame) of the timeline in self.proxy
+        self.ahead = None  # The next section, rendered while this one plays.
+        self.waiting = False  # Playback reached the end of a section before the next was ready.
+        self.blocks = FIRST_BLOCKS
         self.preview_cache = ProxyCache(self.cache.name)
         self.player.mediaStatusChanged.connect(self.media_status)
         self.player.playbackStateChanged.connect(self.play_state)
@@ -471,6 +482,8 @@ class MainWindow(QMainWindow):
             saved, revision = storage.load_with_revision(path)
             require(saved == p, "生成後にプロジェクトが変更されました。開き直してください。")
         self.preview_cache.clear()
+        # A paused frame may still be drawing: forget the pictures, keep its decoders to it.
+        self.still_renderer.frames.clear()
         self.history = History(p)
         self.copied_clips = None
         self.path, self.saved = path, p
@@ -549,6 +562,7 @@ class MainWindow(QMainWindow):
 
     def auto_generate(self):
         self.autoplay = False
+        self.waiting = False
         self.player.pause()
         dialog = self.manga_dialog = MangaDialog(self, Worker)
         dialog.finished.connect(self.manga_finished)
@@ -604,6 +618,7 @@ class MainWindow(QMainWindow):
 
     def narrate(self):
         self.autoplay = False
+        self.waiting = False
         self.player.pause()
         dialog = self.voice_dialog = VoiceDialog(self, Worker)
         dialog.finished.connect(self.voice_finished)
@@ -615,6 +630,7 @@ class MainWindow(QMainWindow):
 
     def make_scene(self):
         self.autoplay = False
+        self.waiting = False
         self.player.pause()
         dialog = self.scene_dialog = SceneDialog(self, Worker)
         dialog.finished.connect(self.scene_finished)
@@ -867,6 +883,7 @@ class MainWindow(QMainWindow):
 
     def subtitles(self):
         self.autoplay = False
+        self.waiting = False
         self.player.pause()
         dialog = self.srt_dialog = SrtDialog(self, Worker)
         dialog.finished.connect(self.srt_finished)
@@ -1049,6 +1066,7 @@ class MainWindow(QMainWindow):
 
     def seek(self, index):
         self.autoplay = False
+        self.waiting = False
         if self.proxy:
             self.player.pause()
         self.show_position(index)
@@ -1057,7 +1075,7 @@ class MainWindow(QMainWindow):
         self.timer.start(75)
 
     def still(self):
-        if self.closing or self.pending or (self.job and self.job.kind != "静止画"):
+        if self.closing or self.pending or (self.job and self.job.kind not in BACKGROUND):
             return
         p, n, w = self.project, self.frame, self.prefix_width()
         if n >= p.duration:
@@ -1074,25 +1092,98 @@ class MainWindow(QMainWindow):
         if self.job:
             self.job.stop.set()
         self.autoplay = False
+        self.waiting = False
+        self.drop_ahead()
+        self.drop_proxy()
+
+    @staticmethod
+    def remove(path):
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            # A native decoder may hold the file until released. Retry on exit.
+            pass
+
+    def drop_proxy(self):
         if self.proxy:
             self.player.stop()
             self.player.setSource(QUrl())
-            try:
-                self.proxy.unlink(missing_ok=True)
-            except OSError:
-                # A native decoder may hold the file until released. Retry on exit.
-                pass
+            self.remove(self.proxy)
             self.proxy = None
             self.proxy_identity = None
+            self.proxy_range = None
+
+    def drop_ahead(self):
+        if self.ahead:
+            self.remove(self.ahead[0])
+            self.ahead = None
 
     def media_status(self, status):
         if self.autoplay and status == QMediaPlayer.MediaStatus.LoadedMedia:
             self.autoplay = False
             self.start_player()
+            self.read_ahead()
+        elif status == QMediaPlayer.MediaStatus.EndOfMedia and self.proxy_range:
+            if self.proxy_range[1] < self.project.duration:
+                self.play_on()
+
+    def read_ahead(self):
+        """While a section plays, render the next one so playback goes on without a long wait."""
+        if not self.proxy_range or self.ahead or self.job:
+            return
+        last = self.proxy_range[1]
+        if last >= self.project.duration:
+            return
+        self.blocks = blocks = min(MOST_BLOCKS, self.blocks * 2)
+        path = Path(self.cache.name) / (uuid4().hex + ".mp4")
+        p, w = self.project, self.prefix_width()
+        self.launch(
+            "先読み",
+            lambda stop, report: (
+                path,
+                self.preview_cache.render_window(p, path, w, last, blocks, stop, report),
+            ),
+        )
+
+    def play_on(self):
+        """The section ended before the end of the timeline: continue with the next one."""
+        self.show_position(self.proxy_range[1])
+        if self.ahead:
+            return self.take_ahead()
+        if self.job and self.job.kind == "先読み":
+            self.waiting = True
+            self.progress.setVisible(True)
+            return self.message("続きのプレビューを準備しています…")
+        self.play()
+
+    def take_ahead(self):
+        path, identity, first, last, peak = self.ahead
+        self.ahead = None
+        self.waiting = False
+        try:
+            current = identity == source_identity(self.project)
+        except (ValueError, OSError):
+            current = False
+        if not current or first != self.frame:
+            self.remove(path)
+            return self.play()
+        self.drop_proxy()
+        self.use_proxy(path, identity, first, last, peak)
+
+    def use_proxy(self, path, identity, first, last, peak):
+        self.proxy, self.proxy_identity, self.proxy_range = path, identity, (first, last)
+        whole = (first, last) == (0, self.project.duration)
+        self.peak.setText(
+            "ピーク   —"
+            if peak is None
+            else f"ピーク   {peak:.1f} dBFS" + ("" if whole else "（再生区間）")
+        )
+        self.autoplay = True
+        self.player.setSource(QUrl.fromLocalFile(str(path)))
 
     def video_frame(self, frame):
         if self.proxy and frame.isValid():
-            index = round(frame.startTime() * self.project.fps / 1_000_000)
+            index = self.proxy_range[0] + round(frame.startTime() * self.project.fps / 1_000_000)
             if self.player.isPlaying():
                 self.show_position(min(self.project.duration - 1, index))
             elif index != self.frame:
@@ -1113,6 +1204,8 @@ class MainWindow(QMainWindow):
         if self.player.isPlaying():
             self.player.pause()
             return
+        if self.waiting:
+            return self.message("続きのプレビューを準備しています…")
         if self.frame >= self.project.duration - 1:
             self.show_position(0)
         self.timer.stop()
@@ -1125,23 +1218,27 @@ class MainWindow(QMainWindow):
             except (ValueError, OSError) as error:
                 self.invalidate()
                 return self.warn(error)
-            if changed:
+            first, last = self.proxy_range
+            if changed or not first <= self.frame < last:
                 self.invalidate()
         if not self.proxy:
+            # Render from the playhead, one block first. The rest follows while it plays.
             path = Path(self.cache.name) / (uuid4().hex + ".mp4")
-            p, w = self.project, self.prefix_width()
+            p, w, n = self.project, self.prefix_width(), self.frame
+            self.blocks = FIRST_BLOCKS
             self.launch(
                 "プレビュー生成",
                 lambda stop, report: (
                     path,
-                    self.preview_cache.render(p, path, w, stop, report),
+                    self.preview_cache.render_window(p, path, w, n, FIRST_BLOCKS, stop, report),
                 ),
             )
         else:
             self.start_player()
 
     def start_player(self):
-        self.player.setPosition(round(self.frame * 1000 / self.project.fps) + (1 if self.frame else 0))
+        position = self.frame - self.proxy_range[0]
+        self.player.setPosition(round(position * 1000 / self.project.fps) + (1 if position else 0))
         self.player.play()
 
     def export(self):
@@ -1169,7 +1266,7 @@ class MainWindow(QMainWindow):
             )
 
     def busy(self, kind=""):
-        active = bool(kind and kind != "静止画")
+        active = bool(kind and kind not in BACKGROUND)
         self.header.setDisabled(active)
         self.main.setDisabled(active)
         self.stop.setVisible(active)
@@ -1181,11 +1278,12 @@ class MainWindow(QMainWindow):
     def launch(self, kind, action):
         self.timer.stop()
         self.still_idle.stop()
-        if self.job and self.job.kind != "静止画":
+        if self.job and self.job.kind not in BACKGROUND:
             return
         self.busy(kind)
-        if kind != "静止画":
+        if kind not in BACKGROUND:
             self.autoplay = False
+            self.waiting = False
             self.player.pause()
         if self.job:
             self.pending = kind, action
@@ -1215,10 +1313,21 @@ class MainWindow(QMainWindow):
                 self.still_renderer.close()
             else:
                 self.still_idle.start(self.still_renderer.idle_seconds * 1000)
+        if job.kind == "先読み":
+            self.keep_ahead(job)
         if self.pending:
             request, self.pending = self.pending, None
             return self.launch(*request)
         self.busy()
+        if job.kind == "先読み":
+            if self.waiting:
+                if self.ahead:
+                    return self.take_ahead()
+                self.waiting = False
+                if job.error and not isinstance(job.error, render.Cancelled):
+                    return self.warn(job.error)
+                return self.message("停止しました")
+            return
         if isinstance(job.error, render.Cancelled) or (
             job.stop.is_set() and job.kind in ("静止画", "取り込み", "再リンク")
         ):
@@ -1256,23 +1365,30 @@ class MainWindow(QMainWindow):
 
             if self.edit(link):
                 self.message("再リンクしました")
+        elif job.kind == "プレビュー生成":
+            path, (peak, identity, first, last) = job.result
+            self.use_proxy(path, identity, first, last, peak)
+            more = "（続きは再生しながら準備します）" if last < self.project.duration else ""
+            self.message("プレビューの準備ができました" + more)
         else:
             path, peak = job.result
-            if job.kind == "プレビュー生成":
-                peak, self.proxy_identity = peak
             self.peak.setText(f"ピーク   {peak:.1f} dBFS" if peak is not None else "ピーク   —")
-            if job.kind == "プレビュー生成":
-                self.proxy = path
-                self.autoplay = True
-                self.message("プレビューの準備ができました")
-                self.player.setSource(QUrl.fromLocalFile(str(path)))
-            else:
-                self.export_notes = credits.report(self.project)
-                _, warnings = self.export_notes
-                suffix = f"  ⚠ 要確認 {len(warnings)}件" if warnings else ""
-                self.show_notes.setText("概要欄のクレジット" + suffix)
-                self.show_notes.show()
-                self.message(f"書き出しました   {path}")
+            self.export_notes = credits.report(self.project)
+            _, warnings = self.export_notes
+            suffix = f"  ⚠ 要確認 {len(warnings)}件" if warnings else ""
+            self.show_notes.setText("概要欄のクレジット" + suffix)
+            self.show_notes.show()
+            self.message(f"書き出しました   {path}")
+
+    def keep_ahead(self, job):
+        result = job.result if job.error is None else None
+        if result is None:
+            return
+        path, (peak, identity, first, last) = result
+        if job.stop.is_set() or not self.proxy_range or first != self.proxy_range[1]:
+            return self.remove(path)
+        self.drop_ahead()
+        self.ahead = path, identity, first, last, peak
 
     def resume_close(self):
         # The dialog connected first, so it has already handled the end of its worker.
@@ -1295,7 +1411,7 @@ class MainWindow(QMainWindow):
             event.ignore()
             return
         if self.job:
-            if self.job.kind != "静止画" and not self.ask("処理を中止して終了しますか？"):
+            if self.job.kind not in BACKGROUND and not self.ask("処理を中止して終了しますか？"):
                 event.ignore()
                 return
         if self.job:  # The confirmation dialog runs a nested Qt event loop.
@@ -1307,6 +1423,7 @@ class MainWindow(QMainWindow):
             return
         self.closing = True
         self.invalidate()
+        self.still_renderer.release()
         self.timeline.overview.close()
         self.cache.cleanup()
         storage.sweep(self.project, self.path)

@@ -89,10 +89,11 @@ def test_still_decoder_invalidation(app, still, monkeypatch):
         with pytest.raises(render.Cancelled):
             session.frame(p, 3, cancel=cancel)
         assert readers[-1].proc.poll() is not None
+        # The unchanged file is drawn from the kept picture, with no new decoder.
         assert session.frame(p, 3).pixelColor(10, 10) == QColor("blue")
         session.used -= session.idle_seconds
         assert session.frame(p, 4).pixelColor(10, 10) == QColor("blue")
-        assert len(readers) == 4 and readers[-2].proc.poll() is not None
+        assert len(readers) == 2 and all(reader.proc.poll() is not None for reader in readers)
     finally:
         session.close()
 
@@ -121,9 +122,13 @@ def test_window_steps_with_one_live_decoder(app, pattern, monkeypatch):
             settle(window)
             assert window.frame == n and not window.screen.image.isNull()
         assert len(readers) == 1
+        # A frame seen before is drawn from the kept picture, and the stepping decoder stops.
         window.seek(0)
         settle(window)
-        assert len(readers) == 2 and readers[0].proc.poll() is not None
+        assert len(readers) == 1 and readers[0].proc.poll() is not None
+        window.seek(10)
+        settle(window)
+        assert len(readers) == 2 and not window.screen.image.isNull()
     finally:
         window.close()
         app.processEvents()

@@ -1,6 +1,7 @@
 """One compositor for still frames, playback proxies and MP4 export."""
 
 import math
+import os
 import re
 import subprocess
 import tempfile
@@ -99,17 +100,24 @@ def _filters(c):
     ]
 
 
+def source_time(c, local_frame, fps):
+    """Microseconds into the source file for a clip's local frame."""
+    return round((c.offset + local_frame * c.speed / fps) * 1_000_000)
+
+
 class Source(Process):
-    def __init__(self, a, c, fps, local_frame, cancel):
-        self.w, self.h = a.width, a.height
+    def __init__(self, a, c, fps, local_frame, cancel, size=None, threads=1):
+        # A preview passes a smaller size of the same shape. _paint fits the picture by its
+        # proportions, so a smaller decode changes only the sharpness, never the layout.
+        self.w, self.h = size or (a.width, a.height)
         self.still = a.kind == "image"
         self.previous = None
-        args = ["-v", "error", "-threads", "1"]
+        args = ["-v", "error", "-threads", str(threads)]
         filters = _filters(c)
         if not self.still:
             # Keep the frame spanning a fractional seek. Compensate for two
             # roundings to microseconds (input seek and time-base conversion).
-            target = round((c.offset + local_frame * c.speed / fps) * 1_000_000)
+            target = source_time(c, local_frame, fps)
             seek = max(target - 1_000_000, 0)
             args += ["-ss", f"{seek / 1e6:.6f}"]
             filters += [
@@ -117,7 +125,10 @@ class Source(Process):
                 f"setpts=(PTS-{target - seek + 2})/{c.speed}",
                 f"fps={fps}:start_time=0:round=up",
             ]
-        filters += [f"scale={self.w}:{self.h}", "format=bgra"]
+        scale = f"scale={self.w}:{self.h}"
+        if (self.w, self.h) != (a.width, a.height):
+            scale += ":flags=bilinear"
+        filters += [scale, "format=bgra"]
         args += [
             *media.input_args(a.path),
             "-map",
@@ -479,8 +490,76 @@ def _lip_assets(p, index):
     return found
 
 
+# Decoder threads per video source in a preview: half the cores, from 2 up to 4.
+PREVIEW_THREADS = min(4, max(2, (os.cpu_count() or 2) // 2))
+
+
+def decode_size(p, a, c, canvas_width):
+    """Preview only: the largest size a picture can take on the preview canvas.
+
+    A 4K source shown on a 960 px preview would otherwise send 16 times more pixels through
+    the pipe than are drawn. A margin covers zoom keys, pop-in and portrait motion."""
+    zoom = min(4.0, max(1.0, c.scale, *(k.scale for k in c.keys)) * 1.25)
+    fit = (max if c.cover else min)(p.width / a.width, p.height / a.height)
+    want = math.ceil(a.width * fit * canvas_width / p.width * zoom)
+    if want >= a.width:
+        return a.width, a.height
+    want = max(2, want)
+    return want, max(2, round(want * a.height / a.width))
+
+
+def file_revision(path):
+    info = media.source(path).stat()
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+class SourceFrames:
+    """Decoded source pictures of paused frames.
+
+    An edit to a caption, position, size or another layer leaves the source picture of a clip
+    as it was, so the next paused frame is drawn from here without starting FFmpeg again.
+    The key holds the file's identity, the decode size, the colour filters and the exact
+    source time, so a changed file, trim, speed or colour never shows an older picture."""
+
+    limit = 256 * 1024 * 1024
+
+    def __init__(self):
+        self.images = OrderedDict()
+        self.bytes = 0
+        self.lock = Lock()
+
+    def get(self, key):
+        with self.lock:
+            image = self.images.get(key)
+            if image is not None:
+                self.images.move_to_end(key)
+            return image
+
+    def put(self, key, image):
+        size = image.sizeInBytes()
+        if size > self.limit:
+            return
+        with self.lock:
+            old = self.images.pop(key, None)
+            if old is not None:
+                self.bytes -= old.sizeInBytes()
+            self.images[key] = image
+            self.bytes += size
+            while self.bytes > self.limit:
+                _, dropped = self.images.popitem(last=False)
+                self.bytes -= dropped.sizeInBytes()
+
+    def clear(self):
+        with self.lock:
+            self.images.clear()
+            self.bytes = 0
+
+
 @contextmanager
-def compositor(p, width=None, cancel=None):
+def compositor(p, width=None, cancel=None, frames=None):
+    """Export passes no width and decodes every source at full size. A preview passes its
+    width, so each source is decoded no larger than it can appear on the preview canvas.
+    `frames` (paused frames only) keeps decoded source pictures between edits."""
     w, h = dimensions(p, width)
     layers = [
         c
@@ -496,6 +575,30 @@ def compositor(p, width=None, cancel=None):
         if c.portrait is None:
             return c.asset
         return portraits.picture(c, talk.open(c, index), portraits.blinking(c.portrait, index, p.fps))
+
+    def picture(c, i, n):
+        a = p.assets[i]
+        key = id(c), i
+        size = (a.width, a.height) if width is None else decode_size(p, a, c, w)
+        kept = None
+        if frames is not None:
+            timing = None if a.kind == "image" else (source_time(c, n, p.fps), c.speed, p.fps)
+            kept = (a.path, file_revision(a.path), a.kind, size, tuple(_filters(c)), timing)
+            image = frames.get(kept)
+            if image is not None:
+                # The decoder of this clip is now behind the timeline. Start a new one if needed.
+                if key in decoders:
+                    decoders.pop(key).close()
+                return image
+        if key not in decoders:
+            # A preview decodes with a few threads: phone footage (4K, 60 fps) is far too slow
+            # on one. Export keeps one thread per source, as there can be 16 at once.
+            threads = PREVIEW_THREADS if width is not None and a.kind != "image" else 1
+            decoders[key] = Source(a, c, p.fps, n, cancel, size, threads)
+        image = decoders[key].next_image()
+        if kept is not None:
+            frames.put(kept, image)
+        return image
 
     def draw(index):
         _check(cancel)
@@ -518,10 +621,7 @@ def compositor(p, width=None, cancel=None):
                 n = index - c.start
                 image = None
                 if c.asset is not None:
-                    key = id(c), chosen[id(c)]
-                    if key not in decoders:
-                        decoders[key] = Source(p.assets[key[1]], c, p.fps, n, cancel)
-                    image = decoders[key].next_image()
+                    image = picture(c, chosen[id(c)], n)
                 _paint(q, p, c, n, image)
         finally:
             q.end()
@@ -675,6 +775,8 @@ class StillRenderer:
         self.context = self.draw = self.project = self.identity = None
         self.width = self.index = self.image = None
         self.used = 0
+        # Outlives close(): an edit closes the decoders, and the next frame is drawn from here.
+        self.frames = SourceFrames()
 
     def close(self):
         context, self.context = self.context, None
@@ -682,6 +784,11 @@ class StillRenderer:
         self.width = self.index = self.image = None
         if context is not None:
             context.__exit__(None, None, None)
+
+    def release(self):
+        """Close the decoders and forget kept pictures (another project, or closing)."""
+        self.close()
+        self.frames.clear()
 
     def frame(self, project, index, width=None, cancel=None):
         self.cancel.event = cancel
@@ -702,7 +809,7 @@ class StillRenderer:
             )
             if not reuse:
                 self.close()
-                context = compositor(p, width, self.cancel)
+                context = compositor(p, width, self.cancel, self.frames)
                 self.draw = context.__enter__()
                 self.context = context
                 self.project, self.identity, self.width = p, identity, width
@@ -723,13 +830,19 @@ class StillRenderer:
             self.cancel.event = None
 
 
-def _sound(p):
+def _sound(p, start=0, end=None):
+    """Mix of the whole timeline. A preview section mixes [start, end) only: clips that end
+    well before it or start after it are left out, and the mix is cut at `start`, so fades,
+    transitions and the limiter keep the values they have in a full mix."""
+    end = p.duration if end is None else end
     inputs, graph, pads = [], [], []
-    samples = round(p.duration * 48000 / p.fps)
+    samples = round(end * 48000 / p.fps)
     graph.append(f"anullsrc=r=48000:cl=stereo,atrim=end_sample={samples}[base]")
     for t in p.tracks:
         for c in t.clips:
             if t.muted or c.muted or c.asset is None or not p.assets[c.asset].audio:
+                continue
+            if c.start >= end or c.end <= start - 2 * p.fps:
                 continue
             i = len(pads) + 1
             require(i <= 64, "音声付きクリップは64個までです")
@@ -765,20 +878,22 @@ def _sound(p):
             pads.append(f"[sound{i}]")
             graph.append(f"[{i}:a:0]" + ",".join(filters) + pads[-1])
     mix = "[base]" + "".join(pads) + f"amix=inputs={1 + len(pads)}:duration=first:normalize=0"
-    graph.append(mix + ",alimiter=limit=0.95:level=0:latency=1,volumedetect[mix]")
+    cut = f",atrim=start_sample={round(start * 48000 / p.fps)},asetpts=PTS-STARTPTS" if start else ""
+    graph.append(mix + ",alimiter=limit=0.95:level=0:latency=1" + cut + ",volumedetect[mix]")
     return [*inputs, "-filter_complex", ";".join(graph), "-map", "0:v:0", "-map", "[mix]"]
 
 
-def _verify(path, p, w, h):
+def _verify(path, p, w, h, count=None):
+    count = p.duration if count is None else count
     streams = media.inspect(path)["streams"]
     video, audio = streams
     require(
         video["codec_name"] == "h264"
         and audio["codec_name"] == "aac"
         and (video["width"], video["height"]) == (w, h)
-        and int(video["nb_frames"]) == p.duration
+        and int(video["nb_frames"]) == count
         and Fraction(video["avg_frame_rate"]) == p.fps
-        and abs(float(audio["duration"]) - p.duration / p.fps) <= 1 / p.fps + 0.001,
+        and abs(float(audio["duration"]) - count / p.fps) <= 1 / p.fps + 0.001,
         "出力映像の長さ、形式、または音声の同期を確認できませんでした",
     )
 

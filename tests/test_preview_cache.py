@@ -114,18 +114,27 @@ def test_window_uses_section_cache_when_editing(app, tmp_path, still, monkeypatc
         settle(window)
         window.play()
         settle(window)
+        # Only the block at the playhead is rendered before playback starts.
         assert window.proxy and window.proxy.is_file()
-        assert calls == [(0, 50), (50, 65)]
+        assert calls == [(0, 50)] and window.proxy_range == (0, 50)
         wait_until(window.player.isPlaying, timeout=10)
+        # The next section is rendered while the first one plays, and playback goes on into it.
+        wait_until(lambda: window.ahead is not None or window.proxy_range == (50, 65), timeout=30)
+        assert calls == [(0, 50), (50, 65)]
+        wait_until(lambda: window.proxy_range == (50, 65) and window.frame >= 51, timeout=30)
+        assert window.player.isPlaying() and window.job is None
         window.player.pause()
         calls.clear()
         assert window.edit(lambda p: setattr(p.tracks[1].clips[0], "opacity", 0.25))
         settle(window)
-        assert window.proxy is None
+        assert window.proxy is None and window.ahead is None
+        window.seek(0)
+        settle(window)
         window.play()
         settle(window)
+        # Only the edited block is rendered again; the cached one after it joins the section.
         assert window.proxy and window.proxy.is_file()
-        assert calls == [(0, 50)]
+        assert calls == [(0, 50)] and window.proxy_range == (0, 65)
     finally:
         window.close()
         app.processEvents()

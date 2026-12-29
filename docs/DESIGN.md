@@ -18,4 +18,4 @@ fmx.model の dataclass を同名のキーでバージョン付き JSON に保�
 ## 処理
 - fmx.storage の load(path), save(project,path,overwrite=False), local(path) を使用。素材不在でも編集データを復元できる。fmx.media の probe(path) は Asset を返す。パスと引数を検証して許可リストで子プロセスを起動。ネットワーク入力とプレイリストは対象外。
 - fmx.render の render(project,path,*,overwrite=False,cancel=None,progress=None) は H.264/AAC を出力。cancel は threading.Event、キャンセルは Cancelled 例外。progress は整数%を1引数で受け取る。画質 crf=20 または bitrate=0（指定時 kbps）をキーワード指定可能。レンダー前に全使用素材を再検証し、一時領域で生成、成功して検証後に確定する。
-- FFmpeg でデコードと色調整、QPainter でフレーム単位の座標変換・合成・日本語文字を描画。音声は速度調整、カット、音量・フェード、サンプル単位遅延、ミックス。低解像度の一時 MP4 を同一経路で生成し QtMultimedia で再生。編集時はカーソル位置の合成静止画を先に表示。バックグラウンド処理はキャンセル可能にする。
+- FFmpeg でデコードと色調整、QPainter でフレーム単位の座標変換・合成・日本語文字を描画。音声は速度調整、カット、音量・フェード、サンプル単位遅延、ミックス。低解像度の一時 MP4 を同一経路で生成し QtMultimedia で再生。プレビューは10秒区間を再生位置から作り、再生中に次の区間を先読みする。素材はプレビューの表示サイズで読む。編集時はカーソル位置の合成静止画を先に表示し、停止中に読んだ素材の絵を覚えて描き直す（[PREVIEW.md](PREVIEW.md)）。バックグラウンド処理はキャンセル可能にする。

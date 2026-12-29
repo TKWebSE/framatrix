@@ -1,4 +1,7 @@
-"""Private, bounded 10-second video proxy cache; audio is always mixed at full duration."""
+"""Private, bounded 10-second video proxy cache.
+
+Playback asks for a section that starts at the playhead, so the first picture does not wait
+for the whole timeline. Sound is mixed for exactly the frames of the proxy."""
 
 import hashlib
 import re
@@ -6,6 +9,7 @@ import time
 from collections import OrderedDict
 from copy import deepcopy
 from pathlib import Path
+from threading import Lock
 from uuid import uuid4
 
 from . import media, render, storage
@@ -120,7 +124,7 @@ def _segment(p, path, start, end, w, cancel, progress):
         render._check(cancel)
 
 
-def _join(p, path, manifest, w, cancel):
+def _join(p, path, manifest, w, cancel, first, last):
     width, height = render.dimensions(p, w)
     with storage.output(p, path, ".mp4", False) as partial:
         encoder = render.Process(
@@ -134,7 +138,7 @@ def _join(p, path, manifest, w, cancel):
                 "file",
                 "-i",
                 str(manifest),
-                *render._sound(p),
+                *render._sound(p, first, last),
                 "-c:v",
                 "copy",
                 "-c:a",
@@ -155,7 +159,7 @@ def _join(p, path, manifest, w, cancel):
             peak = re.search(r"max_volume: ([-.\d]+) dB", encoder.detail())
         finally:
             encoder.close()
-        render._verify(partial, p, width, height)
+        render._verify(partial, p, width, height, last - first)
         render._check(cancel)
     return float(peak.group(1)) if peak else None
 
@@ -171,6 +175,11 @@ class ProxyCache:
         self.folder = Path(folder)
         self.entries = OrderedDict()  # key -> (file, stat)
         self.leftovers = set()
+        # The read-ahead renders in a worker while the window may open another project and
+        # clear the cache. Entries change under this lock; a render that began before a
+        # clear() does not add its blocks afterwards.
+        self.lock = Lock()
+        self.generation = 0
 
     def _discard(self, path):
         try:
@@ -186,10 +195,12 @@ class ProxyCache:
             self._discard(path)
 
     def clear(self):
-        self._sweep()
-        for path, _ in self.entries.values():
-            self._discard(path)
-        self.entries.clear()
+        with self.lock:
+            self.generation += 1
+            self._sweep()
+            for path, _ in self.entries.values():
+                self._discard(path)
+            self.entries.clear()
 
     def _trim(self):
         used = sum(info[2] for _, info in self.entries.values())
@@ -199,7 +210,35 @@ class ProxyCache:
             self._discard(path)
 
     def render(self, project, path, w, cancel=None, progress=None):
-        self._sweep()
+        """The whole timeline as one proxy. Returns (peak, source identity)."""
+        peak, before, _, _ = self._render(project, path, w, cancel, progress, None)
+        return peak, before
+
+    def render_window(self, project, path, w, frame, fresh, cancel=None, progress=None, limit=60):
+        """A proxy from the start of the block that holds `frame`.
+
+        At most `fresh` blocks that are not cached yet are rendered; the blocks that follow and
+        are already cached are added without rendering, up to `limit` blocks in all. So the
+        first playback waits for one block only, and a timeline played before plays on.
+        Returns (peak, source identity, first frame, end frame)."""
+        require(fresh >= 1 and 1 <= limit <= self.max_segments, "プレビュー区間の指定が不正です")
+        return self._render(project, path, w, cancel, progress, (frame, fresh, limit))
+
+    def _cached(self, key):
+        with self.lock:
+            hit = self.entries.get(key)
+        if hit:
+            try:
+                if _file_identity(hit[0]) == hit[1]:
+                    return hit
+            except (OSError, ValueError):
+                pass
+        return None
+
+    def _render(self, project, path, w, cancel, progress, window):
+        with self.lock:
+            self._sweep()
+            generation = self.generation
         p = deepcopy(project)
         validate(p)
         require(p.duration, "タイムラインにクリップがありません")
@@ -208,14 +247,14 @@ class ProxyCache:
         render._refresh(p, cancel)
         block = p.fps * self.seconds
         # Avoid unbounded manifests/process launches on very long timelines.
-        if (p.duration + block - 1) // block > self.max_segments:
+        if window is None and (p.duration + block - 1) // block > self.max_segments:
             peak = render.render(p, path, cancel=cancel, progress=progress, crf=24, width=w)
             try:
                 require(before == source_identity(p), "生成中に素材が変更されました")
             except BaseException:
                 self._discard(path)
                 raise
-            return peak, before
+            return peak, before, 0, p.duration
 
         encoders = media.run("ffmpeg", ["-encoders"])
         require(
@@ -223,60 +262,74 @@ class ProxyCache:
             "この FFmpeg では libx264 / AAC が利用できません",
         )
         identities = {i: (path, revision) for i, path, revision in before}
+        if window is None:
+            start, fresh, limit = 0, None, None
+        else:
+            frame, fresh, limit = window
+            start = min(max(0, frame), p.duration - 1) // block * block
+        plan = []
+        while start < p.duration and (limit is None or len(plan) < limit):
+            render._check(cancel)
+            end = min(start + block, p.duration)
+            key = _key(p, w, start, end, identities)
+            hit = self._cached(key)
+            if hit is None and fresh is not None:
+                if not fresh:
+                    break
+                fresh -= 1
+            plan.append((start, end, key, hit))
+            start = end
+        first, last = plan[0][0], plan[-1][1]
+        total = sum(end - start for start, end, _, hit in plan if hit is None)
         chosen, generated = [], {}
         manifest = self.folder / (uuid4().hex + ".txt")
         latest = -1
+        done = 0
         output_created = False
 
         def report(n):
             nonlocal latest
-            value = n * 95 // p.duration
+            value = n * 95 // total
             if progress and value > latest:
                 latest = value
                 progress(value)
 
         try:
-            for start in range(0, p.duration, block):
+            for start, end, key, hit in plan:
                 render._check(cancel)
-                end = min(start + block, p.duration)
-                key = _key(p, w, start, end, identities)
-                hit = self.entries.get(key)
-                if hit:
-                    try:
-                        if _file_identity(hit[0]) != hit[1]:
-                            hit = None
-                    except (OSError, ValueError):
-                        hit = None
                 if hit is None:
                     part = self.folder / ("part-" + uuid4().hex + ".mp4")
-                    _segment(p, part, start, end, w, cancel, report)
+                    _segment(p, part, start, end, w, cancel, lambda n, base=done - start: report(base + n))
                     try:
                         hit = part, _file_identity(part)
                     except BaseException:
                         self._discard(part)
                         raise
                     generated[key] = hit
+                    done += end - start
+                    report(done)
                 chosen.append((key, hit))
-                report(end)
 
             # The only concat names are ASCII names created by this instance.
             # Newlines and apostrophes in users' source paths never reach the manifest.
             manifest.write_text("".join(f"file '{hit[0].name}'\n" for _, hit in chosen), encoding="ascii")
             require(before == source_identity(p), "生成中に素材が変更されました")
-            peak = _join(p, path, manifest, w, cancel)
+            peak = _join(p, path, manifest, w, cancel, first, last)
             output_created = True
             require(before == source_identity(p), "生成中に素材が変更されました")
             render._check(cancel)
-            for key, hit in chosen:
-                old = self.entries.pop(key, None)
-                if old and old[0] != hit[0]:
-                    self._discard(old[0])
-                self.entries[key] = hit
-            generated.clear()
-            self._trim()
+            with self.lock:
+                if generation == self.generation:
+                    for key, hit in chosen:
+                        old = self.entries.pop(key, None)
+                        if old and old[0] != hit[0]:
+                            self._discard(old[0])
+                        self.entries[key] = hit
+                    generated.clear()
+                    self._trim()
             if progress:
                 progress(100)
-            return peak, before
+            return peak, before, first, last
         except BaseException:
             if output_created:
                 self._discard(path)

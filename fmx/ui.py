@@ -960,7 +960,18 @@ class MainWindow(QMainWindow):
         start = copied.duplicate_at
         if start <= copied.start:
             return self.message("切り替え元も一緒に選択して複製してください")
-        self.place_clips(copied, start, -1)
+        project = self.project
+        proposed, cuts = clip_actions.plan_duplicate(project, copied)
+        if cuts and (
+            not self.ask(
+                f"選択範囲の末尾（{start} f）にそろえると、{cuts} 件の切り替え元が不足します。\n"
+                "複製先の該当箇所だけ切り替えなしで配置しますか？\n"
+                "切り替えを残すには「いいえ」を選び、同じトラックの切り替え元も一緒に選択してください。"
+            )
+            or self.project is not project
+        ):
+            return
+        self.place_clips(proposed, start, -1)
 
     def place_clips(self, copied, start, lane):
         placed = []
@@ -979,14 +990,7 @@ class MainWindow(QMainWindow):
             return self.message("詰める区間を指定するクリップを1つ選んでください")
         project = self.project
         start, end = self.current.start, self.current.end
-        count = sum(c.start < end and c.end > start for track in project.tracks for c in track.clips)
-        if (
-            self.ask(
-                f"全トラックで {start} f から {end} f の直前まで（{end - start} f）を詰めて削除しますか？\n"
-                f"非表示・ミュートを含む {count} 件が削除または短縮され、後続のクリップが前に移動します。"
-            )
-            and self.project is project
-        ):
+        if self.ask(clip_actions.ripple_prompt(project, start, end)) and self.project is project:
             self.edit(lambda p: clip_actions.ripple(p, start, end), (self.lane, -1), start)
 
     def delete_clip(self):

@@ -274,6 +274,18 @@ def validate_credit(c):
     )
 
 
+def transition_covered(c, lower_clips):
+    """A transition needs continuous coverage by earlier layers on the same track."""
+    boundary = c.start
+    for lower in sorted(lower_clips, key=lambda shot: shot.start):
+        if lower.start > boundary:
+            break
+        boundary = max(boundary, lower.end)
+        if boundary >= c.start + c.transition:
+            return True
+    return False
+
+
 def validate(p):
     from .storage import MEDIA, check_path
 
@@ -365,16 +377,10 @@ def validate(p):
         # A transition overlays a preceding shot, without consuming hidden source handles.
         for i, c in enumerate(track.clips):
             if c.transition:
-                boundary = c.start
-                for lower in sorted(track.clips[:i], key=lambda shot: shot.start):
-                    if lower.start > boundary:
-                        break
-                    boundary = max(boundary, lower.end)
-                    if boundary >= c.start + c.transition:
-                        break
                 require(
-                    boundary >= c.start + c.transition,
-                    "切り替えの長さだけ同じトラックで先に配置したクリップと重ねてください",
+                    transition_covered(c, track.clips[:i]),
+                    "切り替えの長さだけ同じトラックで先に配置したクリップと重ねてください。"
+                    "複製・貼り付けでは切り替え元も一緒に選択してください。",
                 )
 
 

@@ -215,3 +215,123 @@ def test_typing_keeps_shortcuts_and_single_paste_targets_compatible_track(window
     window.paste_clips()
     assert window.current.text == "字幕" and window.current.start == 70
     assert QApplication.clipboard().text() == "字幕"
+
+
+def test_multitrack_duplicate_confirm_cancel_and_roundtrip(window, faces, speech, tmp_path, monkeypatch):  # noqa: F811
+    p = scene(faces, speech)
+    p.tracks[1].clips.clear()
+    p.tracks[2].clips = [
+        Clip(asset=0, length=42),
+        Clip(asset=1, start=30, length=90, transition=12, transition_kind="iris"),
+    ]
+    p.tracks[3].clips[0].start = 30
+    p.tracks[0].clips = [Clip(start=35, length=70, text="字幕")]
+    window.replace(p)
+    settle(window)
+    tl = window.timeline
+    ctrl = Qt.KeyboardModifier.ControlModifier
+    for lane, index in [(2, 1), (3, 0), (0, 0)]:
+        point = tl.rect(lane, p.tracks[lane].clips[index]).center()
+        QTest.mouseClick(tl.viewport(), Qt.MouseButton.LeftButton, ctrl, point)
+    selection = {(2, 1), (3, 0), (0, 0)}
+    assert window.clip_selection() == selection
+    prompts = []
+    with monkeypatch.context() as patch:
+        patch.setattr(window, "ask", lambda msg: prompts.append(msg) or False)
+        QTest.keyClick(tl, Qt.Key.Key_D, ctrl)
+    assert "切り替え元も一緒に選択" in prompts[0]
+    assert window.project == p and not window.history.past and window.clip_selection() == selection
+    QTest.keyClick(tl, Qt.Key.Key_D, ctrl)
+    settle(window)
+    edited = window.project
+    assert window.frame == 120 and window.clip_selection() == {(2, 2), (3, 1), (0, 1)}
+    assert [edited.tracks[i].clips[-1].start for i in (2, 3, 0)] == [120, 120, 125]
+    assert [c.transition for c in edited.tracks[2].clips] == [0, 12, 0]
+    assert edited.tracks[3].clips[0].end == edited.tracks[3].clips[1].start
+    assert edited.duration == 210 and len(window.history.past) == 1
+    click(window, "undo")
+    assert window.project == p
+    click(window, "redo")
+    assert window.project == edited
+    path = tmp_path / "複製.fmx"
+    choose(monkeypatch, "getSaveFileName", path)
+    click(window, "saveAs")
+    choose(monkeypatch, "getOpenFileName", path)
+    click(window, "openProject")
+    assert window.project == edited
+
+
+def test_duplicate_requires_same_track_source_and_keeps_supported_transitions():
+    p = Project()
+    p.tracks[0].clips = [
+        Clip(text="元", length=18),
+        Clip(text="先頭", start=10, length=18, transition=8),
+        Clip(text="続き", start=24, length=12, transition=4),
+    ]
+    p.tracks.append(
+        Track("subtitle", "別", [Clip(text="長い", start=10, length=40), Clip(text="下地", start=50)])
+    )
+    copied = actions.capture(p, {(0, 1), (0, 2), (5, 0)})
+    proposed, count = actions.plan_duplicate(p, copied)
+    assert count == 1 and proposed.duplicate_at == 50
+    assert copied.items[0][1].transition == 8
+    h = History(p)
+    with pytest.raises(ValueError, match="切り替え元も一緒に選択"):
+        h.apply(lambda w: actions.place(w, copied, 50))
+    assert not h.past
+    h.apply(lambda w: actions.place(w, proposed, 50))
+    assert [(c.start, c.transition) for c in h.project.tracks[0].clips[-2:]] == [(50, 0), (64, 4)]
+    # Selecting the original lower layer, or existing coverage on the destination lane, suffices.
+    full = actions.capture(p, {(0, 0), (0, 1), (0, 2), (5, 0)})
+    assert actions.plan_duplicate(p, full) == (full, 0)
+    p.tracks[0].clips.extend([Clip(start=50, length=4), Clip(start=54, length=4)])
+    assert actions.plan_duplicate(p, copied) == (copied, 0)
+
+
+def test_ctrl_click_removes_primary_and_last_selection(window):  # noqa: F811
+    p = Project()
+    p.tracks[0].clips = [Clip(text="一", length=20), Clip(text="二", start=20, length=20)]
+    window.replace(p)
+    settle(window)
+    tl = window.timeline
+    for index, expected in [(0, 0), (1, 1), (1, 0), (0, -1)]:
+        point = tl.rect(0, p.tracks[0].clips[index]).center()
+        QTest.mouseClick(
+            tl.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.ControlModifier, point
+        )
+        assert window.index == expected
+    assert not window.clip_selection() and window.current is None and not window.history.past
+
+
+def test_removed_base_asset_cannot_paste_reindexed_media(window, dialogs, faces, speech):  # noqa: F811
+    p = scene(faces, speech)
+    p.tracks[1].clips[0].portrait = None
+    window.replace(p)
+    window.select(1, 0)
+    window.copy_clips()
+    window.assets.setCurrentRow(0)
+    click(window, "removeMedia")
+    after = window.project
+    assert after.assets[0] == p.assets[1] and not after.tracks[1].clips
+    window.paste_clips()
+    assert "参照素材" in dialogs[-1]
+    assert window.project == after and len(window.history.past) == 1 and faces[0].is_file()
+
+
+def test_ripple_warns_only_for_affected_transitions_and_bgm(window, faces, speech, monkeypatch):  # noqa: F811
+    p = scene(faces, speech)
+    p.tracks[0].clips = [Clip(text="切る", start=20, length=5)]
+    p.tracks[1].clips.append(Clip(asset=1, start=15, length=55, transition=20))
+    p.tracks[4].clips = [Clip(asset=4, length=80)]
+    p.tracks[4].muted = True
+    window.replace(p)
+    window.select(0, 0)
+    prompts = []
+    monkeypatch.setattr(window, "ask", lambda msg: prompts.append(msg) or False)
+    window.ripple_delete()
+    assert "切り替え" in prompts[0] and "BGM" in prompts[0] and "ミュート" in prompts[0]
+    assert window.project == p and not window.history.past
+    quiet = actions.ripple_prompt(p, 80, 90)
+    assert "切り替え" not in quiet and "BGM" not in quiet
+    only_music = actions.ripple_prompt(p, 35, 40)
+    assert "切り替え" not in only_music and "BGM" in only_music

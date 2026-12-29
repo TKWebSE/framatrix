@@ -88,6 +88,10 @@ ICONS = {
 STYLE = Template("""
 QWidget { background: transparent; color: $text; font-size: 10pt; }
 QMainWindow, QDialog { background: $canvas; }
+QMenu#clipMenu { background: $raised; color: $text; border: 1px solid $border; padding: 4px; }
+QMenu#clipMenu::item { padding: 6px 16px; border-radius: 3px; }
+QMenu#clipMenu::item:disabled { color: $disabled; }
+QMenu#clipMenu::item:selected { background: $accent_tone; color: $accent; }
 QToolTip, QComboBox QAbstractItemView {
   background: $raised; color: $text; border: 1px solid $border;
   selection-background-color: $accent_tone; selection-color: $text;

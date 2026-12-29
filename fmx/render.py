@@ -17,7 +17,7 @@ from threading import Event, Lock, Thread
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFontMetricsF, QImage, QPainter, QPainterPath, QPen
 
-from . import fonts, media, storage
+from . import encoding, fonts, media, storage
 from . import portrait as portraits
 from .model import number, pose, require, validate
 
@@ -898,8 +898,87 @@ def _verify(path, p, w, h, count=None):
     )
 
 
-def render(project, path, *, overwrite=False, cancel=None, progress=None, crf=20, bitrate=0, width=None):
-    """Return the mixed audio peak (dBFS) on successful, verified completion."""
+def _encode(p, path, width, crf, bitrate, cancel, progress, stats):
+    w, h = dimensions(p, width)
+    args = [
+        "-nostats",
+        "-f",
+        "rawvideo",
+        "-pixel_format",
+        "bgra",
+        "-video_size",
+        f"{w}x{h}",
+        "-framerate",
+        str(p.fps),
+        "-i",
+        "pipe:0",
+        *_sound(p),
+        *encoding.video_args(stats.codec, crf, bitrate, bool(width)),
+        "-c:a",
+        "aac",
+        "-b:a",
+        "192k",
+        "-movflags",
+        "+faststart",
+        "-n",
+        str(path),
+    ]
+    encoder = Process(args, cancel, writing=True)
+    try:
+        last = -1
+        with compositor(p, width, cancel) as draw:
+            for n in range(p.duration):
+                started = time.monotonic()
+                image = draw(n)
+                encoder.active = time.monotonic()
+                stats.draw += encoder.active - started
+                encoder.proc.stdin.write(image.constBits())
+                stats.pipe += time.monotonic() - encoder.active
+                percent = (n + 1) * 99 // p.duration
+                if progress and percent > last:
+                    last = percent
+                    progress(last)
+        started = time.monotonic()
+        encoder.proc.stdin.close()
+        result = encoder.proc.wait()
+        stats.finish += time.monotonic() - started
+        _check(cancel)
+        if result:
+            raise encoding.EncoderFailure(encoder.detail())
+        peak = re.search(r"max_volume: ([-.\d]+) dB", encoder.detail())
+    except BrokenPipeError as exc:
+        _check(cancel)
+        raise encoding.EncoderFailure(encoder.detail()) from exc
+    finally:
+        encoder.close()
+    started = time.monotonic()
+    _verify(path, p, w, h)
+    stats.verify += time.monotonic() - started
+    _check(cancel)
+    return float(peak.group(1)) if peak else None
+
+
+def render(
+    project,
+    path,
+    *,
+    overwrite=False,
+    cancel=None,
+    progress=None,
+    crf=20,
+    bitrate=0,
+    width=None,
+    mode="cpu",
+    stats=None,
+    status=None,
+):
+    """Publish one verified MP4. Proxies and legacy callers keep the CPU path."""
+    started = time.monotonic()
+    require(mode in ("auto", "gpu", "cpu"), "圧縮方式を選択してください")
+    stats = stats if stats is not None else encoding.ExportStats()
+    stats.codec = "libx264"
+    stats.fallback = ""
+    stats.draw = stats.pipe = stats.finish = stats.verify = stats.seconds = stats.size = 0
     p = deepcopy(project)
     validate(p)
     require(p.duration, "タイムラインにクリップがありません")
@@ -915,62 +994,36 @@ def render(project, path, *, overwrite=False, cancel=None, progress=None, crf=20
             b" libx264 " in encoders and b" aac " in encoders,
             "この FFmpeg では libx264 / AAC が利用できません",
         )
-        rate = ["-b:v", f"{bitrate}k"] if bitrate else ["-crf", str(crf)]
-        args = [
-            "-nostats",
-            "-f",
-            "rawvideo",
-            "-pixel_format",
-            "bgra",
-            "-video_size",
-            f"{w}x{h}",
-            "-framerate",
-            str(p.fps),
-            "-i",
-            "pipe:0",
-            *_sound(p),
-            "-c:v",
-            "libx264",
-            "-pix_fmt",
-            "yuv420p",
-            "-preset",
-            "veryfast" if not width else "ultrafast",
-            "-threads",
-            "3",
-            *rate,
-            "-c:a",
-            "aac",
-            "-b:a",
-            "192k",
-            "-movflags",
-            "+faststart",
-            "-n",
-            str(partial),
-        ]
-        encoder = Process(args, cancel, writing=True)
-        try:
-            last = -1
-            with compositor(p, width, cancel) as draw:
-                for n in range(p.duration):
-                    image = draw(n)
-                    encoder.active = time.monotonic()
-                    encoder.proc.stdin.write(image.constBits())
-                    percent = (n + 1) * 99 // p.duration
-                    if progress and percent > last:
-                        last = percent
-                        progress(last)
-            encoder.proc.stdin.close()
-            result = encoder.proc.wait()
+        if mode != "cpu" and width is None:
+            if status:
+                status("NVENC の動作を確認中…")
+            reason = encoding.check_nvenc(Process, encoders, w, h, p.fps, crf, bitrate, cancel)
             _check(cancel)
-            require(result == 0, "エンコード失敗 " + encoder.detail()[-500:])
-            peak = re.search(r"max_volume: ([-.\d]+) dB", encoder.detail())
-        except BrokenPipeError as exc:
-            _check(cancel)
-            raise RuntimeError("エンコード失敗 " + encoder.detail()[-500:]) from exc
-        finally:
-            encoder.close()
-        _verify(partial, p, w, h)
+            if not reason:
+                stats.codec = "h264_nvenc"
+                if status:
+                    status("GPU（NVENC）で書き出し中…")
+                try:
+                    # A failed attempt never creates the CPU target or changes the original
+                    # overwrite consent. The outer transaction owns the final publication.
+                    with storage.output(project, partial, ".mp4", False) as attempt:
+                        peak = _encode(p, attempt, width, crf, bitrate, cancel, progress, stats)
+                except encoding.EncoderFailure as error:
+                    _check(cancel)
+                    if not encoding.nvenc_failed(error.detail):
+                        raise
+                    reason = encoding.nvenc_reason(error.detail)
+            if reason:
+                require(mode == "auto", reason + "。CPU 互換を選んで再試行してください。")
+                stats.codec = "libx264"
+                stats.fallback = reason
+        if stats.codec == "libx264":
+            if status:
+                status((stats.fallback + "。 " if stats.fallback else "") + "CPU で書き出し中…")
+            peak = _encode(p, partial, width, crf, bitrate, cancel, progress, stats)
+        stats.size = partial.stat().st_size
         _check(cancel)
+    stats.seconds = time.monotonic() - started
     if progress:
         progress(100)
-    return float(peak.group(1)) if peak else None
+    return peak

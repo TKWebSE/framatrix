@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import clip_actions, credits, demo, media, render, storage
+from . import clip_actions, credits, demo, encoding, media, render, storage
 from .controls import Inspector, Screen, button, combo, label, row, spin
 from .manga_dialog import MangaDialog
 from .model import KINDS, TITLES, Clip, History, Project, Track, require, resize, retime, split, trim
@@ -113,6 +113,8 @@ FIRST_BLOCKS, MOST_BLOCKS = 1, 6
 
 
 class MainWindow(QMainWindow):
+    export_status = Signal(str)
+
     def __init__(self):
         super().__init__()
         self.copied_clips = None
@@ -182,6 +184,13 @@ class MainWindow(QMainWindow):
         shell = QVBoxLayout(self.centralWidget())
         shell.setContentsMargins(8, 8, 8, 8)
         shell.setSpacing(8)
+        self.export_status.connect(self.message)
+        self.encoder = combo(["GPU 自動（推奨）", "GPU のみ", "CPU 互換"], "encoder")
+        self.encoder.setAccessibleName("MP4 の映像圧縮方式")
+        self.encoder.setToolTip(
+            "自動は NVIDIA NVENC を試し、使えない場合は CPU に切り替えます。"
+            "GPU のみは NVENC が使えないと停止します。CPU 互換は従来の x264 です。"
+        )
         self.quality = combo(["高画質", "標準画質", "軽量", "ビットレート指定"], "quality")
         self.bitrate = spin("bitrate", 100, 100000, 500)
         self.bitrate.setValue(8000)
@@ -197,6 +206,7 @@ class MainWindow(QMainWindow):
             button("自動生成モード", "autoGenerate", self.auto_generate),
             button("サンプル", "demo", self.sample, "選択先に編集用の無音サンプルを作成"),
             None,
+            self.encoder,
             self.quality,
             self.bitrate,
             button("  MP4 書き出し  ", "exportVideo", self.export),
@@ -1255,15 +1265,25 @@ class MainWindow(QMainWindow):
             crf = [17, 21, 26, 20][i]
             rate = self.bitrate.value() if i == 3 else 0
             p = self.project
-            self.launch(
-                "書き出し",
-                lambda stop, report: (
+            mode = ("auto", "gpu", "cpu")[self.encoder.currentIndex()]
+
+            def write(stop, report):
+                stats = encoding.ExportStats()
+                peak = render.render(
+                    p,
                     path,
-                    render.render(
-                        p, path, overwrite=overwrite, cancel=stop, progress=report, crf=crf, bitrate=rate
-                    ),
-                ),
-            )
+                    overwrite=overwrite,
+                    cancel=stop,
+                    progress=report,
+                    crf=crf,
+                    bitrate=rate,
+                    mode=mode,
+                    stats=stats,
+                    status=self.export_status.emit,
+                )
+                return path, peak, stats
+
+            self.launch("書き出し", write)
 
     def busy(self, kind=""):
         active = bool(kind and kind not in BACKGROUND)
@@ -1371,14 +1391,15 @@ class MainWindow(QMainWindow):
             more = "（続きは再生しながら準備します）" if last < self.project.duration else ""
             self.message("プレビューの準備ができました" + more)
         else:
-            path, peak = job.result
+            path, peak, stats = job.result
             self.peak.setText(f"ピーク   {peak:.1f} dBFS" if peak is not None else "ピーク   —")
             self.export_notes = credits.report(self.project)
             _, warnings = self.export_notes
             suffix = f"  ⚠ 要確認 {len(warnings)}件" if warnings else ""
             self.show_notes.setText("概要欄のクレジット" + suffix)
             self.show_notes.show()
-            self.message(f"書き出しました   {path}")
+            self.message(f"完了　{stats.summary()}")
+            self.status.setToolTip(f"{self.status.toolTip()}\n{stats.details()}\n{path}".replace("<", "＜"))
 
     def keep_ahead(self, job):
         result = job.result if job.error is None else None

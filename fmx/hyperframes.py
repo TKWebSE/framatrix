@@ -5,17 +5,15 @@ import json
 import os
 import re
 import shutil
-import signal
-import subprocess
 import time
 from dataclasses import replace
+from fractions import Fraction
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Thread
-
-from PySide6.QtNetwork import QNetworkInterface
+from threading import Event, Thread
 
 from . import media, render, storage
+from .hf_process import owned_process
 from .model import require
 
 ROOT = Path(__file__).parent.parent / "examples" / "hyperframes"
@@ -25,12 +23,20 @@ TIMEOUT = 600
 LIMIT = 128 * 1024**2
 
 
+def enabled():
+    # An explicit assertion by the operator, not proof of VM isolation.
+    return (
+        os.environ.get("FMX_HYPERFRAMES") == "1"
+        and os.environ.get("FMX_HF_ISOLATED") == "network-disabled-vm"
+    )
+
+
 def offline():
+    from PySide6.QtNetwork import QNetworkInterface
+
     flags = QNetworkInterface.InterfaceFlag
     links = QNetworkInterface.allInterfaces()
-    return bool(links) and all(
-        link.flags() & flags.IsLoopBack or not link.flags() & flags.IsRunning for link in links
-    )
+    return bool(links) and all(link.flags() & flags.IsLoopBack for link in links)
 
 
 def template(path):
@@ -95,68 +101,80 @@ def environment(folder, node, browser):
     return env
 
 
-def terminate(proc):
-    if proc.poll() is not None:
-        return
-    try:
-        if os.name == "nt":
-            subprocess.run(
-                [
-                    str(storage.local(os.environ["SystemRoot"]) / "System32/taskkill.exe"),
-                    "/T",
-                    "/F",
-                    "/PID",
-                    str(proc.pid),
-                ],
-                capture_output=True,
-                creationflags=media.FLAGS,
-                timeout=10,
-                check=False,
-            )
-        else:
-            os.killpg(proc.pid, signal.SIGKILL)
-    except (OSError, subprocess.TimeoutExpired):
-        pass
-    finally:
-        if proc.poll() is None:
-            proc.kill()
-
-
 def run(command, folder, env, stop, report, output):
+    require(enabled() and offline(), "隔離した試験環境でのみ生成できます")
+    if stop.is_set():
+        raise render.Cancelled()
+    done = Event()
+
     def read_progress(pipe):
-        for line in iter(lambda: pipe.readline(4096), b""):
+        while not done.is_set():
+            line = pipe.readline(4096)
+            if not line:
+                if os.name == "nt":
+                    break
+                done.wait(0.05)
+                continue
             match = re.match(rb'@hf-progress .*"pct":(\d{1,3})\}', line)
             if match:
                 report(min(int(match[1]), 98))
 
     deadline = time.monotonic() + TIMEOUT
-    with subprocess.Popen(
-        command,
-        cwd=folder,
-        env=env,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        start_new_session=os.name != "nt",
-        creationflags=media.FLAGS,
-    ) as proc:
-        reader = Thread(target=read_progress, args=(proc.stdout,), daemon=True)
-        reader.start()
-        try:
-            while proc.poll() is None:
-                if stop.wait(0.2):
-                    raise render.Cancelled()
-                require(time.monotonic() < deadline, "HyperFrames が制限時間を超えました")
-                require(offline(), "ネットワーク接続を検出したため生成を中止しました")
-                if output.exists():
-                    require(storage.local(output).stat().st_size <= LIMIT, "動画が上限を超えました")
-            require(
-                proc.returncode == 0,
-                "生成できません。Node・Chromium のサンドボックス・FFmpeg を確認してください",
-            )
-        finally:
-            terminate(proc)
+    reader = None
+    try:
+        with owned_process(command, folder, env) as (proc, exited):
+            # A separately detached Unix process could hold the pipe open.
+            if os.name != "nt":
+                os.set_blocking(proc.stdout.fileno(), False)
+            reader = Thread(target=read_progress, args=(proc.stdout,), daemon=True)
+            reader.start()
+            try:
+                while not exited():
+                    if stop.wait(0.2):
+                        raise render.Cancelled()
+                    require(time.monotonic() < deadline, "HyperFrames が制限時間を超えました")
+                    require(offline(), "ネットワーク接続を検出したため生成を中止しました")
+                    if output.exists():
+                        require(storage.local(output).stat().st_size <= LIMIT, "動画が上限を超えました")
+            finally:
+                done.set()
+    finally:
+        if reader and reader.ident is not None:
             reader.join(timeout=2)
+    require(offline(), "ネットワーク接続を検出したため生成を中止しました")
+    require(
+        proc.returncode == 0, "生成できません。Node・Chromium のサンドボックス・FFmpeg を確認してください"
+    )
+
+
+def verify_pts(path):
+    # Decode in presentation order. Decimal timestamps and mean rate can hide jitter.
+    result = json.loads(
+        media.run(
+            "ffprobe",
+            [
+                "-select_streams",
+                "v:0",
+                "-read_intervals",
+                "%+#901",
+                "-show_entries",
+                "stream=time_base:frame=pts",
+                "-of",
+                "json",
+                *media.input_args(path),
+            ],
+        )
+    )
+    reason = "全900フレームが0秒から1/30秒間隔で並んでいません"
+    frames = result.get("frames", [])
+    streams = result.get("streams", [])
+    require(len(frames) == 900 and len(streams) == 1, reason)
+    base = streams[0].get("time_base", "")
+    require(re.fullmatch(r"[1-9]\d{0,9}/[1-9]\d{0,9}", base), reason)
+    tick = Fraction(base)
+    for index, frame in enumerate(frames):
+        pts = frame.get("pts")
+        require(type(pts) is int and pts * tick * 30 == index, reason)
 
 
 def verify(path):
@@ -172,6 +190,7 @@ def verify(path):
         and abs(float(streams[0].get("duration", 0)) - 30) < 0.001,
         "30秒・1080p・30fps の無音動画ではありません",
     )
+    verify_pts(path)
     decoded = media.run(
         "ffmpeg",
         [
@@ -192,6 +211,7 @@ def verify(path):
 
 
 def generate(project, source, target, stop, report):
+    require(enabled(), "隔離した試験環境でのみ生成できます")
     data = template(source)
     cli, node, browser = tools()
     require(offline(), "ネットワークを無効にした隔離環境でのみ生成できます")

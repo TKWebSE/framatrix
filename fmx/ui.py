@@ -1,6 +1,5 @@
 """Desktop shell. Only immutable history snapshots cross the worker boundary."""
 
-import os
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -335,7 +334,9 @@ class MainWindow(QMainWindow):
             row(self.sizes, self.fps, label("fps", "hint"), wrap=True),
             row(label("背景色", "hint"), None, self.background),
         )
-        if os.environ.get("FMX_HYPERFRAMES") == "1":
+        from . import hyperframes
+
+        if hyperframes.enabled():
             content.layout().insertWidget(
                 6, button("＋ HyperFrames 図解（試験）", "hyperframes", self.make_diagram)
             )

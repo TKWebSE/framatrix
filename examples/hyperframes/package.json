@@ -1,0 +1,7 @@
+{
+  "name": "framatrix-hyperframes-poc",
+  "private": true,
+  "dependencies": {
+    "hyperframes": "0.10.82"
+  }
+}

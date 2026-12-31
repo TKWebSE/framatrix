@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
 
 from . import clip_actions, credits, demo, media, render, storage
 from .controls import Inspector, Screen, button, combo, label, row, spin
+from .export_path import mp4_destination, suggest_mp4
 from .manga_dialog import MangaDialog
 from .model import KINDS, TITLES, Clip, History, Project, Track, require, resize, retime, split, trim
 from .modes import ModeDialog, mode_name, over_short_limit
@@ -529,12 +530,18 @@ class MainWindow(QMainWindow):
                 self.warn(e)
 
     def destination(self, title, pattern, ext):
-        name, _ = QFileDialog.getSaveFileName(
-            self, title, "", pattern, options=QFileDialog.Option.DontConfirmOverwrite
-        )
+        initial = ""
+        options = QFileDialog.Option.DontConfirmOverwrite
+        if ext == ".mp4":
+            initial = suggest_mp4()
+            options |= QFileDialog.Option.DontResolveSymlinks
+        name, _ = QFileDialog.getSaveFileName(self, title, initial, pattern, options=options)
         if not name:
             return None
-        path = storage.local(name if Path(name).suffix else name + ext)
+        if ext == ".mp4":
+            path = mp4_destination(name)
+        else:
+            path = storage.local(name if Path(name).suffix else name + ext)
         require(path.suffix.lower() == ext, ext + " を指定してください")
         exists = False
         if path.exists():

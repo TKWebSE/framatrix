@@ -26,6 +26,18 @@ CONFIRM = (
 )
 
 
+def initial_style(choices, previous):
+    for i, choice in enumerate(choices):
+        if (choice.uuid, choice.name, choice.key) == previous:
+            return i
+    for who in ("ずんだもん", "春日部つむぎ", choices[0].name):
+        matches = [i for i, c in enumerate(choices) if c.name == who]
+        if matches:
+            return next(
+                (i for i in matches if choices[i].style in ("ノーマル", "通常", "標準")), matches[0]
+            )
+
+
 class VoiceDialog(QDialog):
     def __init__(self, editor, worker):
         super().__init__(editor)
@@ -43,7 +55,7 @@ class VoiceDialog(QDialog):
         self.count = label("", "hint")
         layout.addWidget(row(label("台本", "panelTitle"), None, self.count))
         layout.addWidget(self.script)
-        self.load = button("話者を取得", "loadSpeakers", self.fetch)
+        self.load = button("話者を再取得", "loadSpeakers", self.fetch)
         self.styles = combo([], "voiceStyle")
         self.styles.setMinimumContentsLength(16)
         self.styles.setIconSize(QSize(40, 40))
@@ -100,7 +112,7 @@ class VoiceDialog(QDialog):
                 "hint",
             )
         )
-        self.status = label("公式版を起動し「話者を取得」を押してください。", "voiceStatus")
+        self.status = label("公式版を確認中…", "voiceStatus")
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         self.generate = button("生成して WAV を保存・配置", "generateVoice", self.create)
@@ -114,10 +126,15 @@ class VoiceDialog(QDialog):
         self.script.textChanged.connect(self.update_controls)
         self.update_controls()
 
+    def open(self):
+        super().open()
+        self.fetch()
+        self.script.setFocus()
+
     def update_controls(self):
         idle = self.job is None
         self.load.setEnabled(idle)
-        self.script.setReadOnly(not idle)
+        self.script.setReadOnly(not idle and self.job.kind == "音声を生成")
         self.styles.setEnabled(idle and bool(self.styles.count()))
         self.cancel.setText("閉じる" if idle else "中止")
         text = self.script.toPlainText()
@@ -158,7 +175,7 @@ class VoiceDialog(QDialog):
         if 0 <= index < len(self.choices):
             issue = self.choices[index].issue
             self.status.setText(
-                f"{issue}。音声は選べます。「話者を取得」で再試行できます。"
+                f"{issue}。音声は選べます。「話者を再取得」で再試行できます。"
                 if issue
                 else "台本を入力し、生成ボタンから新しい WAV の保存先を指定してください。"
             )
@@ -169,6 +186,7 @@ class VoiceDialog(QDialog):
         if self.job is not None or not 0 <= index < len(self.choices):
             return
         choice = self.choices[index]
+        self.editor.last_voice = (choice.uuid, choice.name, choice.key)
         self.show_art_status()
         if choice.uuid is None or choice.key in self.attempted:
             return
@@ -177,6 +195,9 @@ class VoiceDialog(QDialog):
         self.run("選択した話者画像を取得", lambda stop, report: voice_art.selected_art(self.engine, choice))
 
     def fetch(self):
+        if self.job is not None:
+            return
+        self.styles.setPlaceholderText("話者を取得中…")
         self.choices = []
         self.attempted.clear()
         self.styles.clear()
@@ -214,6 +235,8 @@ class VoiceDialog(QDialog):
         job.deleteLater()
         self.update_controls()
         if job.error:
+            if not self.choices:
+                self.styles.setPlaceholderText("未取得 ・ 話者を再取得してください")
             self.status.setText(
                 str(job.error)
                 if isinstance(job.error, voicevox.VoiceError)
@@ -224,6 +247,9 @@ class VoiceDialog(QDialog):
             self.attempted.update(c.key for c in self.choices if c.prefetched)
             self.styles.blockSignals(True)
             voice_art.populate(self.styles, self.choices)
+            self.styles.setCurrentIndex(
+                initial_style(self.choices, getattr(self.editor, "last_voice", None))
+            )
             self.styles.blockSignals(False)
             self.preview_index = -2
             self.show_art_status()

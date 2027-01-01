@@ -23,19 +23,21 @@ def prompts(monkeypatch):
 
 
 @pytest.mark.parametrize("action,attribute", DIALOGS)
-def test_idle_dialog_closes_with_the_window(window, action, attribute):
+def test_idle_dialog_closes_with_the_window(window, engine, action, attribute):
     click(window, action)
+    wait_until(lambda: getattr(window, attribute).job is None)
     assert getattr(window, attribute).isVisible()
     window.close()
     assert getattr(window, attribute) is None and not window.isVisible()
 
 
 @pytest.mark.parametrize("action,attribute", DIALOGS)
-def test_unsaved_edit_is_still_confirmed(window, prompts, action, attribute):
+def test_unsaved_edit_is_still_confirmed(window, prompts, engine, action, attribute):
     texts, answers = prompts
     click(window, "addText")
     before = window.project
     click(window, action)
+    wait_until(lambda: getattr(window, attribute).job is None)
     answers.append(Reply.No)
     window.close()
     assert getattr(window, attribute) is None

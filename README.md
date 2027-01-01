@@ -10,6 +10,10 @@ Windows PCで動画を編集し、素材・音声・字幕を組み合わせて�
 
 [VOICEVOX ナレーションの使い方と利用条件](docs/VOICEVOX.md) ・ [立ち絵の口パク・まばたき・動き](docs/PORTRAIT.md) ・ [AI 映像素材の作り方と制限](docs/COMFYUI.md) ・ [素材のクレジット管理と概要欄へのコピー](docs/CREDITS.md)
 
+左のマイクはナレーションの入口です。画像の利用条件を自分で確認した場合だけ、「利用条件」からその話者の画像をボタンに表示できます。
+
+![Linux Qt のメイン画面。左にマイク付きの VOICEVOX ナレーションボタン](docs/screenshots/voice-button.png)
+
 素材を選ばずに「取り込み」横の「クレジット」を押すと、使用中の素材と編集中の概要欄を確認できます。コピーには警告やローカルのファイル名を含めません。
 
 ![編集中の概要欄・素材別編集・字幕フォントの3タブ。Linux Qt の合成データ](docs/screenshots/credit-center.png)

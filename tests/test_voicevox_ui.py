@@ -508,3 +508,26 @@ def test_script_takes_spare_space_and_terms_are_optional(editor, engine):
     d.terms.reject()
     assert d.script.toPlainText() == SCRIPT and d.generate.isEnabled()
     assert all(call[0] == "GET" for call in engine.calls)
+
+
+def test_voice_button_uses_only_approved_current_pixels(editor, engine):
+    b = editor.voice_button
+    default = b.icon().cacheKey()
+    assert not b.icon().isNull() and "ナレーション" in b.accessibleName()
+    assert not engine.calls
+    d = prepare(editor, engine)
+    assert b.icon().cacheKey() == default and not d.use_icon.isChecked()
+    click(d, "voiceTerms", wait=False)
+    d.use_icon.click()
+    assert b.icon().cacheKey() != default
+    d.terms.reject()
+    d.styles.setCurrentIndex(0)
+    assert b.icon().cacheKey() == default and not d.use_icon.isChecked()
+    d.styles.setCurrentIndex(1)
+    assert b.icon().cacheKey() != default
+    engine.art["style_infos"][1]["icon"] = dummy_png((40, 100, 100))
+    click(d, "loadSpeakers", wait=False)
+    wait_until(lambda: d.job is None)
+    assert b.icon().cacheKey() == default and not d.use_icon.isChecked()
+    assert d.credit.text() == "VOICEVOX:テスト話者"
+    assert not editor.project.assets

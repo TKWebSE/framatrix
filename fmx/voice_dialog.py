@@ -7,6 +7,7 @@ from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QDialog,
     QFileDialog,
     QHBoxLayout,
@@ -119,6 +120,9 @@ class VoiceDialog(QDialog):
                 "hint",
             )
         )
+        self.use_icon = QCheckBox("この画像の利用条件を確認し、ナレーションボタンに表示する")
+        self.use_icon.toggled.connect(self.toggle_icon)
+        legal.addWidget(self.use_icon)
         legal.addWidget(row(None, button("閉じる", "closeTerms", self.terms.accept)))
         self.status = label("公式版を確認中…", "voiceStatus")
         self.status.setWordWrap(True)
@@ -210,6 +214,22 @@ class VoiceDialog(QDialog):
         self.service.approved = pair
         self.fetch()
 
+    def toggle_icon(self, checked):
+        self.editor.approved_art = self.art_key if checked else None
+        self.sync_icon()
+
+    def sync_icon(self):
+        index = self.styles.currentIndex()
+        choice = self.choices[index] if 0 <= index < len(self.choices) else None
+        self.art_key = voice_art.button_key(choice)
+        enabled = self.art_key is not None and self.art_key == self.editor.approved_art
+        self.use_icon.blockSignals(True)
+        self.use_icon.setChecked(enabled)
+        self.use_icon.setEnabled(self.art_key is not None)
+        self.use_icon.blockSignals(False)
+        icon = QIcon(QPixmap.fromImage(choice.icon)) if enabled else self.editor.voice_symbol
+        self.editor.voice_button.setIcon(icon)
+
     def pick_style(self):
         if self.styles.isEnabled():
             self.styles.setFocus()
@@ -231,6 +251,7 @@ class VoiceDialog(QDialog):
         # Update only on selection changes, not every script keystroke.
         if self.preview_index != index:
             self.preview_index = index
+            self.sync_icon()
             choice = self.choices[index] if 0 <= index < len(self.choices) else None
             picture = QPixmap.fromImage(choice.portrait) if choice and choice.portrait else self.fallback
             self.portrait.setIcon(QIcon(picture))

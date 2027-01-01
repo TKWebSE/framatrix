@@ -316,7 +316,12 @@ class MainWindow(QMainWindow):
             row(
                 label("素材", "panelTitle"),
                 None,
-                button("クレジット", "editCredits", self.edit_credits, "選択中の素材・字幕フォントの情報"),
+                button(
+                    "クレジット",
+                    "editCredits",
+                    self.edit_credits,
+                    "使用素材の一覧・概要欄のコピー・素材とフォントの表記",
+                ),
                 button("＋ 取り込み", "importMedia", self.import_files),
                 wrap=True,
             ),

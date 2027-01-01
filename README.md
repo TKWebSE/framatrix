@@ -10,9 +10,9 @@ Windows PCで動画を編集し、素材・音声・字幕を組み合わせて�
 
 [VOICEVOX ナレーションの使い方と利用条件](docs/VOICEVOX.md) ・ [立ち絵の口パク・まばたき・動き](docs/PORTRAIT.md) ・ [AI 映像素材の作り方と制限](docs/COMFYUI.md) ・ [素材のクレジット管理と概要欄へのコピー](docs/CREDITS.md)
 
-Windows の「自動準備を設定」で導入済みの公式 run.exe を確認して登録すると、次回から必要なときだけ起動します。初期状態はオフです。
+話者を自動取得し、左の画像と右の一覧から選べます。広い台本欄で入力し、規約と表記は「利用条件」で確認します。Windows の「自動準備を設定」は初期状態ではオフです。
 
-![自動準備の設定ボタンと選択中の話者。Linux Qt の模擬エンジン画面](docs/screenshots/voice-narration.png)
+![上部で話者を選び、中央で台本を編集するナレーション画面。Linux Qt と模擬エンジンで撮影](docs/screenshots/voice-narration.png)
 
 [設計と保存形式](docs/DESIGN.md) ・ [テスト仕様](docs/TESTS.md) ・ [レビュー手順](docs/REVIEW.md) ・ [安全性の検査](docs/SECURITY.md) ・ [検証結果と未確認事項](docs/VERIFICATION.md)
 

@@ -431,7 +431,7 @@ class MangaDialog(QDialog):
         if self.job is not None or self.silent.isChecked() or not 0 <= index < len(self.choices):
             return
         choice = self.choices[index]
-        if choice.uuid is None or choice.key in self.attempted or (choice.icon and choice.portrait):
+        if choice.uuid is None or choice.key in self.attempted:
             return
         self.attempted.add(choice.key)
         self.run("選択した話者画像を取得", lambda stop, report: voice_art.selected_art(self.engine, choice))

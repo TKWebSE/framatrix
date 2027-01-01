@@ -349,11 +349,11 @@ def test_artwork_matches_style_and_missing_is_nonfatal(editor, engine):
     assert styles.itemIcon(1).pixmap(40).toImage().pixelColor(20, 20).green() == 200
     assert dlg.speaker_name.text() == "テスト話者"
     assert dlg.speaker_style.text() == "小声"
-    pix = dlg.portrait.pixmap().toImage()
+    pix = dlg.portrait.icon().pixmap(96).toImage()
     assert pix.pixelColor(pix.width() // 2, pix.height() // 2).red() == 200
     QTest.keyClick(styles, Qt.Key.Key_Home)
     assert dlg.speaker_style.text() == "標準"
-    pix = dlg.portrait.pixmap().toImage()
+    pix = dlg.portrait.icon().pixmap(96).toImage()
     assert pix.pixelColor(pix.width() // 2, pix.height() // 2).blue() == 200
     assert dlg.credit.text() == "VOICEVOX:テスト話者"
 
@@ -361,7 +361,7 @@ def test_artwork_matches_style_and_missing_is_nonfatal(editor, engine):
     click(dlg, "loadSpeakers", wait=False)
     wait_until(lambda: styles.count() == 2 and dlg.job is None, timeout=10)
     assert styles.currentData() == ("テスト話者", 13)
-    assert not styles.itemIcon(0).isNull() and not dlg.portrait.pixmap().isNull()
+    assert not styles.itemIcon(0).isNull() and not dlg.portrait.icon().pixmap(96).isNull()
     assert dlg.generate.isEnabled()
     assert dlg.speaker_name.text() == "テスト話者"
     assert not editor.project.assets
@@ -453,3 +453,20 @@ def test_auto_load_priority_retry_and_previous(editor, engine):
     wait_until(lambda: d.job is None)
     assert d.styles.currentData() == ("春日部つむぎ", 55)
     assert all(call[0] == "GET" for call in engine.calls)
+
+
+def test_picture_opens_shared_picker_with_mouse_and_space(editor, engine):
+    d = prepare(editor, engine)
+    QTest.mouseClick(d.portrait, Qt.MouseButton.LeftButton)
+    wait_until(d.styles.view().isVisible)
+    QTest.keyClick(d.styles.view(), Qt.Key.Key_Home)
+    QTest.keyClick(d.styles.view(), Qt.Key.Key_Return)
+    wait_until(lambda: not d.styles.view().isVisible())
+    assert d.styles.currentData() == ("テスト話者", 13)
+    assert "標準" in d.portrait.accessibleName()
+    assert d.credit.text() == "VOICEVOX:テスト話者"
+    d.portrait.setFocus()
+    QTest.keyClick(d.portrait, Qt.Key.Key_Space)
+    wait_until(d.styles.view().isVisible)
+    QTest.keyClick(d.styles.view(), Qt.Key.Key_Escape)
+    assert d.generate.isEnabled()

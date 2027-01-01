@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QPixmap
+from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -62,10 +62,10 @@ class VoiceDialog(QDialog):
         self.styles.setMaxVisibleItems(8)
         self.styles.setMinimumHeight(48)
         self.styles.setSizeAdjustPolicy(self.styles.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.portrait = label("", "voicePortrait")
+        self.portrait = button("", "voicePortrait", self.pick_style, "話者とスタイルを選択")
+        self.portrait.setIconSize(QSize(96, 108))
+        self.portrait.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.portrait.setFixedSize(112, 128)
-        self.portrait.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.portrait.setAccessibleName("選択した話者のイラスト")
         self.speaker_name = label("話者を選択", "voiceName")
         self.speaker_name.setWordWrap(True)
         self.speaker_style = label("画像がない場合も音声選択できます", "hint")
@@ -131,11 +131,17 @@ class VoiceDialog(QDialog):
         self.fetch()
         self.script.setFocus()
 
+    def pick_style(self):
+        if self.styles.isEnabled():
+            self.styles.setFocus()
+            self.styles.showPopup()
+
     def update_controls(self):
         idle = self.job is None
         self.load.setEnabled(idle)
         self.script.setReadOnly(not idle and self.job.kind == "音声を生成")
         self.styles.setEnabled(idle and bool(self.styles.count()))
+        self.portrait.setEnabled(self.styles.isEnabled())
         self.cancel.setText("閉じる" if idle else "中止")
         text = self.script.toPlainText()
         self.count.setText(f"{len(text)} / {voicevox.MAX_TEXT} 文字")
@@ -146,11 +152,8 @@ class VoiceDialog(QDialog):
             self.preview_index = index
             choice = self.choices[index] if 0 <= index < len(self.choices) else None
             picture = QPixmap.fromImage(choice.portrait) if choice and choice.portrait else self.fallback
-            self.portrait.setPixmap(
-                picture.scaled(
-                    108, 124, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
-                )
-            )
+            self.portrait.setIcon(QIcon(picture))
+            self.portrait.setAccessibleName("話者とスタイルを選択 " + self.styles.currentText())
             self.speaker_name.setText(choice.name if choice else "話者を選択")
             self.speaker_style.setText(choice.style if choice else "画像無しでも選択できます")
         self.credit.setText(f"VOICEVOX:{data[0]}" if data else "")

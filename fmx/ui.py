@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 from threading import Event
 from uuid import uuid4
 
-from PySide6.QtCore import QEvent, QSignalBlocker, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, QSignalBlocker, QSize, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QImage, QKeySequence, QShortcut
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoSink
 from PySide6.QtWidgets import (
@@ -44,6 +44,7 @@ from .scene_dialog import SceneDialog
 from .srt_dialog import SrtDialog
 from .style import STYLE
 from .timeline import Timeline, timecode
+from .voice_art import microphone
 from .voice_dialog import VoiceDialog
 from .voice_start import Service
 from .voicevox import Engine, VoiceError
@@ -312,6 +313,13 @@ class MainWindow(QMainWindow):
         self.sizes.activated.connect(lambda _: self.settings())
         self.fps.activated.connect(lambda _: self.settings())
         self.background.editingFinished.connect(self.settings)
+        self.voice_button = button(
+            "VOICEVOX ナレーション", "voicevox", self.narrate, "VOICEVOX ナレーションを追加"
+        )
+        self.voice_button.setIconSize(QSize(21, 21))
+        self.voice_symbol = microphone()
+        self.voice_button.setIcon(self.voice_symbol)
+        self.approved_art = None
         content = panel(
             row(
                 label("素材", "panelTitle"),
@@ -332,7 +340,7 @@ class MainWindow(QMainWindow):
                 wrap=True,
             ),
             button("＋ タイムラインに配置", "addClip", self.add),
-            button("＋ VOICEVOX ナレーション", "voicevox", self.narrate),
+            self.voice_button,
             button(
                 "＋ AI 映像素材",
                 "scene",

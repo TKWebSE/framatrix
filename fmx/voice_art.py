@@ -365,3 +365,30 @@ def populate(combo, choices):
     for choice in choices:
         icon = QIcon(QPixmap.fromImage(choice.icon)) if choice.icon is not None else fallback
         combo.addItem(icon, f"{choice.name}  /  {choice.style}", (choice.name, choice.key))
+
+
+def microphone():
+    """An original, local-only button glyph. No microphone access."""
+    from PySide6.QtGui import QPen
+
+    pixmap = QPixmap(64, 64)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    ink = QColor("#7de0ce")
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(ink)
+    painter.drawRoundedRect(22, 4, 20, 34, 10, 10)
+    painter.setPen(QPen(ink, 5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    painter.drawArc(13, 9, 38, 38, 180 * 16, 180 * 16)
+    painter.drawLine(32, 47, 32, 58)
+    painter.drawLine(22, 58, 42, 58)
+    painter.end()
+    return QIcon(pixmap)
+
+
+def button_key(choice):
+    if choice is None or choice.icon is None or not choice.uuid:
+        return None
+    img = choice.icon.convertToFormat(QImage.Format.Format_RGBA8888)
+    return (choice.uuid, choice.key, img.size(), hashlib.sha256(img.constBits()).digest())

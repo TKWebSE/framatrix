@@ -10,9 +10,9 @@ Windows PCで動画を編集し、素材・音声・字幕を組み合わせて�
 
 [VOICEVOX ナレーションの使い方と利用条件](docs/VOICEVOX.md) ・ [立ち絵の口パク・まばたき・動き](docs/PORTRAIT.md) ・ [AI 映像素材の作り方と制限](docs/COMFYUI.md) ・ [素材のクレジット管理と概要欄へのコピー](docs/CREDITS.md)
 
-ナレーション画面を開くと話者を自動取得します。同じ編集ウィンドウでは前回の選択を優先し、取得中も台本を入力できます。
+ナレーション画面を開くと話者を自動取得します。左の画像をクリックするか、画像にフォーカスして Space を押すと、右と同じ話者一覧が開きます。
 
-![Linux Qt で話者を自動選択し、再取得と台本入力ができる実画面。画像は合成サンプル](docs/screenshots/voice-narration.png)
+![Linux Qt の話者選択ボタンと連動するスタイル一覧。画像は合成サンプル](docs/screenshots/voice-narration.png)
 
 [設計と保存形式](docs/DESIGN.md) ・ [テスト仕様](docs/TESTS.md) ・ [レビュー手順](docs/REVIEW.md) ・ [安全性の検査](docs/SECURITY.md) ・ [検証結果と未確認事項](docs/VERIFICATION.md)
 

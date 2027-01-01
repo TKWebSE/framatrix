@@ -213,7 +213,7 @@ def prepare(editor, engine):
     assert not dlg.script.acceptDrops() and not dlg.script.viewport().acceptDrops()
     dlg.findChild(QPlainTextEdit, "script").setPlainText(SCRIPT)
     guide = dlg.findChild(QLabel, "confirmGuide")
-    assert guide.isVisible() and "規約を確認したら" in guide.text() and "クレジット" in guide.text()
+    assert not guide.isVisible() and "規約を確認したら" in guide.text() and "クレジット" in guide.text()
     styles = dlg.findChild(QComboBox, "voiceStyle")
     wait_until(lambda: styles.count() == 2 and dlg.job is None, timeout=10)
     assert engine.calls == [
@@ -484,3 +484,27 @@ def test_picture_opens_shared_picker_with_mouse_and_space(editor, engine):
     wait_until(d.styles.view().isVisible)
     QTest.keyClick(d.styles.view(), Qt.Key.Key_Escape)
     assert d.generate.isEnabled()
+
+
+def test_script_takes_spare_space_and_terms_are_optional(editor, engine):
+    d = prepare(editor, engine)
+    d.resize(520, 470)
+    QTest.qWait(50)
+    assert d.width() <= 520 and d.height() <= 470
+    assert d.script.height() >= 130 and d.script.y() > d.styles.y() + d.styles.height()
+    assert d.generate.isVisible() and d.cancel.isVisible() and not d.credit.isVisible()
+    size = d.script.size()
+    d.resize(790, 700)
+    QTest.qWait(50)
+    assert d.script.height() > size.height() + 140 and d.script.width() > size.width()
+    d.script.setPlainText("あ" * 301)
+    assert "301" in d.count.text() and not d.generate.isEnabled()
+    d.script.setPlainText(SCRIPT)
+    d.script.setFocus()
+    QTest.keyClick(d.script, Qt.Key.Key_Tab)
+    assert d.rules.hasFocus()
+    click(d, "voiceTerms", wait=False)
+    assert d.credit.isVisible() and d.credit.text() == "VOICEVOX:テスト話者"
+    d.terms.reject()
+    assert d.script.toPlainText() == SCRIPT and d.generate.isEnabled()
+    assert all(call[0] == "GET" for call in engine.calls)

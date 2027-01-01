@@ -45,7 +45,7 @@ class VoiceDialog(QDialog):
         self.editor, self.worker = editor, worker
         self.job = None
         self.setWindowTitle("VOICEVOX  •  ナレーション")
-        self.resize(640, 610)
+        self.resize(760, 620)
         layout = QVBoxLayout(self)
         layout.setSpacing(9)
         self.script = QPlainTextEdit()
@@ -54,8 +54,10 @@ class VoiceDialog(QDialog):
         self.script.setObjectName("script")
         self.script.setPlaceholderText("読み上げる台本を入力してください")
         self.count = label("", "hint")
-        layout.addWidget(row(label("台本", "panelTitle"), None, self.count))
-        layout.addWidget(self.script)
+        self.script.setAccessibleName("読み上げる台本")
+        self.script.setTabChangesFocus(True)
+        self.script.setMinimumHeight(135)
+        self.script.setStyleSheet("QPlainTextEdit {font-size: 16px; padding: 12px;}")
         self.load = button("話者を再取得", "loadSpeakers", self.fetch)
         self.styles = combo([], "voiceStyle")
         self.styles.setMinimumContentsLength(16)
@@ -72,8 +74,7 @@ class VoiceDialog(QDialog):
         self.speaker_style = label("画像がない場合も音声選択できます", "hint")
         self.speaker_style.setWordWrap(True)
         details = QVBoxLayout()
-        details.addWidget(self.speaker_name)
-        details.addWidget(self.speaker_style)
+        details.addWidget(row(self.speaker_name, self.speaker_style, None))
         details.addWidget(self.styles)
         self.service = editor.voice_service
         self.settings = button("自動準備を設定", "voiceSettings", self.configure)
@@ -81,50 +82,71 @@ class VoiceDialog(QDialog):
         selection = QHBoxLayout()
         selection.addWidget(self.portrait)
         selection.addLayout(details, 1)
-        layout.addWidget(label("話者 / スタイル", "panelTitle"))
+
         layout.addLayout(selection)
         self.choices = []
         self.attempted = set()
         self.fallback = voice_art.fallback_icon()
         self.preview_index = -2
+        self.terms = QDialog(self)
+        self.terms.setWindowTitle("VOICEVOX の利用条件と表記")
+        legal = QVBoxLayout(self.terms)
         self.credit = QLineEdit()
         self.credit.setObjectName("credit")
         self.credit.setReadOnly(True)
         self.copy = button(
             "コピー", "copyVoice", lambda: QApplication.clipboard().setText(self.credit.text())
         )
-        layout.addWidget(row(label("クレジット"), self.credit, self.copy))
-        layout.addWidget(label("公開時は VOICEVOX の使用を明記し、各話者の利用規約も確認してください。"))
-        layout.addWidget(label(CONFIRM, "confirmGuide"))
+        legal.addWidget(row(label("クレジット"), self.credit, self.copy))
+        legal.addWidget(label("公開時は VOICEVOX の使用を明記し、各話者の利用規約も確認してください。"))
+        legal.addWidget(label(CONFIRM, "confirmGuide"))
         for title, url in (
             ("ソフトウェア利用規約", TERMS),
             ("公式入手先・話者情報", "https://voicevox.hiroshiba.jp/"),
         ):
             link = label(f"{title}    {url}", "hint")
             link.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            layout.addWidget(
+            legal.addWidget(
                 row(
                     link,
                     None,
                     button("URL をコピー", "copyURL", lambda u=url: QApplication.clipboard().setText(u)),
                 )
             )
-        layout.addWidget(
+        legal.addWidget(
             label(
                 "接続先はこの PC の 127.0.0.1:50021 のみ。生成時に台本がエンジンに渡り、\nエンジン側のアクセスログに残る場合があります。",
                 "hint",
             )
         )
+        legal.addWidget(row(None, button("閉じる", "closeTerms", self.terms.accept)))
         self.status = label("公式版を確認中…", "voiceStatus")
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
+        layout.addWidget(row(label("台本", "panelTitle"), None, self.count))
+        layout.addWidget(self.script, 1)
+        caution = label(
+            "生成時の台本はエンジンのログに残る場合があります。公開前に話者の規約を確認してください。",
+            "hint",
+        )
+        caution.setWordWrap(True)
+        layout.addWidget(caution)
+        self.rules = button("利用条件", "voiceTerms", self.terms.open)
+
         self.generate = button("生成して WAV を保存・配置", "generateVoice", self.create)
         self.cancel = button("閉じる", "cancelVoice", self.reject)
         layout.addWidget(
-            row(label(f"再生位置   {editor.frame} f", "hint"), None, self.cancel, self.generate)
+            row(self.rules, label(f"{editor.frame} f", "hint"), None, self.cancel, self.generate)
         )
         for item in self.findChildren(QPushButton):
             item.setAutoDefault(False)
+        self.setTabOrder(self.portrait, self.styles)
+        self.setTabOrder(self.styles, self.load)
+        self.setTabOrder(self.load, self.settings)
+        self.setTabOrder(self.settings, self.script)
+        self.setTabOrder(self.script, self.rules)
+        self.setTabOrder(self.rules, self.cancel)
+        self.setTabOrder(self.cancel, self.generate)
         self.styles.currentIndexChanged.connect(self.selection_changed)
         self.script.textChanged.connect(self.update_controls)
         self.update_controls()
@@ -217,6 +239,7 @@ class VoiceDialog(QDialog):
             self.speaker_style.setText(choice.style if choice else "画像無しでも選択できます")
         self.credit.setText(f"VOICEVOX:{data[0]}" if data else "")
         self.copy.setEnabled(bool(data))
+        self.rules.setEnabled(idle)
         self.generate.setEnabled(idle and bool(data) and voicevox.valid_script(text))
 
     def run(self, kind, action):

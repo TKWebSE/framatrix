@@ -208,7 +208,7 @@ def prepare(editor, engine):
     assert guide.isVisible() and "規約を確認したら" in guide.text() and "クレジット" in guide.text()
     click(dlg, "loadSpeakers", wait=False)
     styles = dlg.findChild(QComboBox, "voiceStyle")
-    wait_until(lambda: styles.count() == 2, timeout=10)
+    wait_until(lambda: styles.count() == 2 and dlg.job is None, timeout=10)
     assert engine.calls == [
         ("GET", "/speakers", {}, b""),
         ("GET", "/speaker_info", {"speaker_uuid": [TEST_UUID], "resource_format": ["url"]}, b""),
@@ -361,7 +361,7 @@ def test_artwork_matches_style_and_missing_is_nonfatal(editor, engine):
 
     engine.art = None
     click(dlg, "loadSpeakers", wait=False)
-    wait_until(lambda: styles.count() == 2, timeout=10)
+    wait_until(lambda: styles.count() == 2 and dlg.job is None, timeout=10)
     assert styles.currentData() == ("テスト話者", 13)
     assert not styles.itemIcon(0).isNull() and not dlg.portrait.pixmap().isNull()
     assert dlg.generate.isEnabled()
@@ -408,3 +408,20 @@ def test_unloaded_choice_fetches_only_on_selection(editor, engine):
     dlg.styles.setCurrentIndex(0)
     dlg.styles.setCurrentIndex(3)
     assert len(engine.calls) == 4  # in-dialog cache
+
+
+def test_transient_image_error_retries_on_selection(editor, engine):
+    engine.art = None
+    click(editor, "voicevox")
+    dialog = editor.voice_dialog
+    dialog.script.setPlainText(SCRIPT)
+    click(dialog, "loadSpeakers", wait=False)
+    wait_until(lambda: dialog.job is None and dialog.styles.count() == 2)
+    assert len(engine.calls) == 3
+    assert "画像の取得に失敗" in dialog.status.text() and dialog.generate.isEnabled()
+    engine.art = art_fixture()
+    dialog.styles.setCurrentIndex(1)
+    wait_until(lambda: dialog.job is None)
+    assert dialog.choices[1].portrait is not None and dialog.generate.isEnabled()
+    assert dialog.credit.text() == "VOICEVOX:テスト話者"
+    assert all(call[0] == "GET" for call in engine.calls)

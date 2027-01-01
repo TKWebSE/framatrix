@@ -153,13 +153,24 @@ class VoiceDialog(QDialog):
         if self.job is not None and self.job.kind == "話者を取得":
             self.status.setText(f"話者画像を取得中… {value}%")
 
+    def show_art_status(self):
+        index = self.styles.currentIndex()
+        if 0 <= index < len(self.choices):
+            issue = self.choices[index].issue
+            self.status.setText(
+                f"{issue}。音声は選べます。「話者を取得」で再試行できます。"
+                if issue
+                else "台本を入力し、生成ボタンから新しい WAV の保存先を指定してください。"
+            )
+
     def selection_changed(self):
         self.update_controls()
         index = self.styles.currentIndex()
         if self.job is not None or not 0 <= index < len(self.choices):
             return
         choice = self.choices[index]
-        if choice.uuid is None or choice.key in self.attempted or (choice.icon and choice.portrait):
+        self.show_art_status()
+        if choice.uuid is None or choice.key in self.attempted:
             return
         self.attempted.add(choice.key)
         self.engine = voicevox.Engine()
@@ -215,13 +226,13 @@ class VoiceDialog(QDialog):
             voice_art.populate(self.styles, self.choices)
             self.styles.blockSignals(False)
             self.preview_index = -2
-            self.status.setText("話者を選んで、生成ボタンから新しい WAV の保存先を指定してください。")
+            self.show_art_status()
             self.selection_changed()
         elif job.kind == "選択した話者画像を取得":
             voice_art.update_icon(self.styles, self.choices, job.result)
             self.preview_index = -2
             self.update_controls()
-            self.status.setText("話者を選んで、生成ボタンから新しい WAV の保存先を指定してください。")
+            self.show_art_status()
         else:
             place, selection = job.result
             if self.editor.edit(place, selection):

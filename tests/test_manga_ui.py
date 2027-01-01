@@ -78,6 +78,7 @@ def load_voice(d, engine):
     assert d.styles.itemIcon(1).pixmap(36).toImage().pixelColor(18, 18).green() == 200
     d.speed.setValue(1.1)
     assert engine.calls == [
+        ("GET", "/engine_manifest", {}, b""),
         ("GET", "/speakers", {}, b""),
         ("GET", "/speaker_info", {"speaker_uuid": [TEST_UUID], "resource_format": ["url"]}, b""),
     ]
@@ -186,7 +187,8 @@ def test_narrated_scenes_credits_and_reopen(window, manga, engine, output, still
     click(window, "openProject")
     assert window.project == edited
     assert credits.report(window.project) == credits.report(before)
-    assert len(engine.calls) == 12
+    assert len(engine.calls) == 18
+    assert sum(path == "/engine_manifest" for _, path, _, _ in engine.calls) == 6
 
 
 def test_silent_requires_images_and_permission(window, manga, engine, output, still, monkeypatch):
@@ -254,6 +256,7 @@ def test_image_changed_after_preview_requires_reselection(
     assert not list(output.iterdir())
     if not during_synthesis:
         assert engine.calls == [
+            ("GET", "/engine_manifest", {}, b""),
             ("GET", "/speakers", {}, b""),
             ("GET", "/speaker_info", {"speaker_uuid": [TEST_UUID], "resource_format": ["url"]}, b""),
         ]
@@ -369,3 +372,23 @@ def test_storyboard_follows_reviewed_image_order_and_silent_timing(
     shots = clips(project, "video")
     assert times == [f"{clip.length / project.fps:.1f} 秒" for clip in shots]
     assert [Path(project.assets[c.asset].path) for c in shots] == [second, still, second, still, second]
+
+
+def test_manga_wrong_server_before_load_and_after_selection(manga, engine, output, still, monkeypatch):
+    d = manga
+    add_image(d, monkeypatch, still)
+    d.confirmed.setChecked(True)
+    original = engine.manifest
+    engine.manifest = {}
+    click(d, "loadSpeakers", wait=False)
+    wait_until(lambda: d.job is None)
+    assert not d.styles.count() and engine.calls == [("GET", "/engine_manifest", {}, b"")]
+    engine.manifest = original
+    engine.calls.clear()
+    load_voice(d, engine)
+    engine.manifest = {}
+    click(d, "generateManga", wait=False)
+    wait_until(lambda: d.job is None)
+    assert engine.calls[-1][1] == "/engine_manifest"
+    assert not any(call[0] == "POST" for call in engine.calls)
+    assert not list(output.iterdir())

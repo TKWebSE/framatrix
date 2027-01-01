@@ -126,3 +126,17 @@ def test_windows_pinned_file_is_locked(tmp_path):
     finally:
         unlock()
     path.write_bytes(b"replacement")
+
+
+def test_editor_close_after_worker_finished_before_signal_delivery(editor, monkeypatch):
+    # Block the GUI event loop until the worker emitted finished. A listener
+    # connected by closeEvent at this point would never see that signal.
+    service = editor.voice_service
+    service.approved = ("synthetic", "pin")
+    monkeypatch.setattr(service, "prepare", lambda engine: None)
+    editor.prepare_voice()
+    assert service.job.wait(5000)
+    editor.close()
+    assert not editor.isEnabled()
+    wait_until(lambda: not editor.isVisible(), timeout=5)
+    assert service.job is None

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import mkdtemp
 
-from . import credits, media, storage, voicevox
+from . import credits, media, storage, voice_start, voicevox
 from .model import (
     Asset,
     Clip,
@@ -216,6 +216,7 @@ def build(draft, folder, engine, report):
         voicevox.name(draft.speaker)
         for i, line in enumerate(draft.lines):
             engine.checkpoint()
+            voice_start.verify(engine)
             wav = engine.synthesize(line, draft.style_id, speed=draft.speed)
             require(voicevox.duration(wav) >= 0.2, "音声が短すぎます。台本を確認してください。")
             audio.append(wav)

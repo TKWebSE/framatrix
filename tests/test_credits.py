@@ -165,3 +165,59 @@ def test_replaced_audio_cannot_bypass_attribution(tmp_path, noise):
     with pytest.raises(ValueError, match="再リンク"):
         render.render(p, path)
     assert not path.exists()
+
+
+def test_overview_all_assets_without_selection(window, tmp_path, monkeypatch):
+    a = [
+        Asset(
+            str(tmp_path / f"local{i}.wav"),
+            "audio",
+            1,
+            audio=True,
+            credit=replace(DETAILS, notice=f"VOICEVOX:話者{i}", confirmed=(i == 0)),
+        )
+        for i in range(4)
+    ]
+    p = Project(assets=a)
+    p.tracks[3].clips = [
+        Clip(asset=i, start=30 * k, length=30, muted=i == 2) for k, i in enumerate((0, 0, 1, 2))
+    ]
+    window.replace(p)
+    window.assets.setCurrentRow(-1)
+    copied = []
+    monkeypatch.setattr(QApplication.clipboard(), "setText", copied.append)
+
+    def inspect():
+        d = QApplication.activeModalWidget()
+        try:
+            assert d.tabs.currentIndex() == 0
+            assert d.summary.inventory.toPlainText().count(".wav") == 2
+            assert "未確認" in d.summary.issues.toPlainText()
+            assert not copied
+            click(d, "copyCredits", wait=False)
+            d.tabs.setCurrentIndex(1)
+            assert d.media.confirmed.isChecked()
+            d.media.fields["notice"].setPlainText("VOICEVOX:更新")
+            assert not d.media.confirmed.isChecked()
+            d.selector.setCurrentIndex(1)
+            d.media.fields["author"].setText("別の作者")
+            d.tabs.setCurrentIndex(0)
+            assert "未反映" in d.status.text()
+            click(d, "copyCredits", wait=False)
+            d.apply()
+        finally:
+            if d.isVisible():
+                d.reject()
+
+    QTimer.singleShot(0, inspect)
+    click(window, "editCredits")
+    assert len(copied) == 2
+    assert copied[0].count("VOICEVOX:話者0") == 1 and "VOICEVOX:話者1" in copied[0]
+    assert "VOICEVOX:更新" in copied[1] and "別の作者" in copied[1]
+    for text in copied:
+        assert "nc123" in text and DETAILS.source in text
+        for hidden in (DETAILS.terms, DETAILS.conditions, "local", "未確認", "話者2", "話者3"):
+            assert hidden not in text
+    assert credits.report(window.project)[0] == copied[1]
+    click(window, "undo")
+    assert credits.report(window.project)[0] == copied[0]

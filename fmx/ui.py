@@ -45,6 +45,8 @@ from .srt_dialog import SrtDialog
 from .style import STYLE
 from .timeline import Timeline, timecode
 from .voice_dialog import VoiceDialog
+from .voice_start import Service
+from .voicevox import Engine, VoiceError
 
 FILTER = "メディア (" + " ".join("*" + x for x in sorted(storage.MEDIA)) + ")"
 PROJECT = "FRAMATRIX (*.fmx)"
@@ -123,6 +125,7 @@ class MainWindow(QMainWindow):
         self.lane, self.index = -1, -1
         self.frame = 0
         self.manga_dialog = None
+        self.voice_service = Service()
         self.voice_dialog = None
         self.srt_dialog = None
         self.whisper_model = None  # Model file chosen for automatic subtitles in this session.
@@ -622,6 +625,35 @@ class MainWindow(QMainWindow):
     def clear_export_credits(self):
         self.export_notes = None
         self.show_notes.hide()
+
+    def prepare_voice(self):
+        service = self.voice_service
+        if not service.approved or service.job:
+            return
+        self.message("VOICEVOX を準備中…")
+        service.engine = Engine()
+        service.job = Worker("VOICEVOX を準備", lambda stop, report: service.prepare(service.engine))
+        service.job.finished.connect(self.voice_prepared)
+        service.job.start()
+
+    def voice_prepared(self):
+        service = self.voice_service
+        job, service.job = service.job, None
+        job.wait()
+        job.deleteLater()
+        if self.closing:
+            if not self.job:
+                self.close()
+            return
+        service.error = (
+            str(job.error)
+            if isinstance(job.error, VoiceError)
+            else ("起動できませんでした。" if job.error else "")
+        )
+        if not self.job:
+            self.message(service.error or "VOICEVOX の準備ができました")
+        if self.voice_dialog and self.voice_dialog.isVisible():
+            self.voice_dialog.ready()
 
     def narrate(self):
         self.autoplay = False
@@ -1428,6 +1460,14 @@ class MainWindow(QMainWindow):
             self.setDisabled(True)
             event.ignore()
             return
+        if self.voice_service.job:
+            self.closing = True
+            self.timer.stop()
+            self.setDisabled(True)
+            self.voice_service.engine.cancel()
+            event.ignore()
+            return
+        self.voice_service.shutdown()
         self.closing = True
         self.invalidate()
         self.still_renderer.release()

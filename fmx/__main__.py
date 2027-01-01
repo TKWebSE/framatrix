@@ -33,6 +33,7 @@ def main():
     fonts.load()
     window = MainWindow()
     window.showMaximized()
+    window.prepare_voice()
     return app.exec()
 
 

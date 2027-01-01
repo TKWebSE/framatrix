@@ -44,6 +44,12 @@ def signal_wav():
     return data.getvalue()
 
 
+MANIFEST = {
+    "name": "VOICEVOX ENGINE",
+    "brand_name": "VOICEVOX",
+    "uuid": "074fc39e-678b-4c13-8916-ffca8d505d1d",
+    "default_sampling_rate": 24000,
+}
 TEST_UUID = "51a95de5-0334-4c4a-97b8-b7515abb723c"
 
 
@@ -79,7 +85,9 @@ def engine(monkeypatch):
             body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
             server.calls.append((self.command, url.path, parse_qs(url.query), body))
             mime = "application/json"
-            if self.command == "GET" and url.path == "/speakers":
+            if self.command == "GET" and url.path == "/engine_manifest":
+                data = json.dumps(server.manifest).encode()
+            elif self.command == "GET" and url.path == "/speakers":
                 data = json.dumps(server.speakers).encode()
             elif self.command == "GET" and url.path == "/speaker_info":
                 uuid = parse_qs(url.query).get("speaker_uuid", [""])[0]
@@ -138,6 +146,7 @@ def engine(monkeypatch):
 
     with ThreadingTCPServer(("127.0.0.1", 0), Handler) as server:
         server.calls = []
+        server.manifest = MANIFEST.copy()
         server.wav = signal_wav()
         server.art = art_fixture()
         server.speakers = [
@@ -208,6 +217,7 @@ def prepare(editor, engine):
     styles = dlg.findChild(QComboBox, "voiceStyle")
     wait_until(lambda: styles.count() == 2 and dlg.job is None, timeout=10)
     assert engine.calls == [
+        ("GET", "/engine_manifest", {}, b""),
         ("GET", "/speakers", {}, b""),
         ("GET", "/speaker_info", {"speaker_uuid": [TEST_UUID], "resource_format": ["url"]}, b""),
     ]
@@ -232,12 +242,14 @@ def test_create_voice_undo_reopen_and_mix(editor, engine, monkeypatch, tmp_path)
     settle(w)
     assert QApplication.activeModalWidget() is None and w.isEnabled()
     assert [(method, route) for method, route, _, _ in engine.calls] == [
+        ("GET", "/engine_manifest"),
         ("GET", "/speakers"),
         ("GET", "/speaker_info"),
+        ("GET", "/engine_manifest"),
         ("POST", "/audio_query"),
         ("POST", "/synthesis"),
     ]
-    query, synthesis = engine.calls[2:]
+    query, synthesis = engine.calls[4:]
     assert query[2]["text"] == [SCRIPT]
     assert query[2]["speaker"] == synthesis[2]["speaker"] == ["42"]
     assert json.loads(synthesis[3])["accent_phrases"][0]["moras"][0]["text"] == "テ"
@@ -279,7 +291,7 @@ def test_create_voice_undo_reopen_and_mix(editor, engine, monkeypatch, tmp_path)
         assert onset / 48000 == pytest.approx(12 / after.fps, abs=1 / after.fps)
         assert rms(samples, 0.7) > 300
         assert rms(samples, 1.6) < 30
-    assert len(engine.calls) == 4  # Neither reopening nor exporting re-synthesizes audio.
+    assert len(engine.calls) == 6  # Neither reopening nor exporting re-synthesizes audio.
 
 
 def test_cancel_synthesis_keeps_timeline_and_files(editor, engine, monkeypatch, tmp_path):
@@ -337,8 +349,10 @@ def test_invalid_script_and_existing_file_do_not_send_text(editor, engine, monke
     assert existing.read_bytes() == b"preserve"
     assert not editor.project.assets and not editor.project.duration
     assert engine.calls == [
+        ("GET", "/engine_manifest", {}, b""),
         ("GET", "/speakers", {}, b""),
         ("GET", "/speaker_info", {"speaker_uuid": [TEST_UUID], "resource_format": ["url"]}, b""),
+        ("GET", "/engine_manifest", {}, b""),
     ]
 
 
@@ -393,18 +407,18 @@ def test_unloaded_choice_fetches_only_on_selection(editor, engine):
     dlg = editor.voice_dialog
     dlg.script.setPlainText(SCRIPT)
     wait_until(lambda: dlg.job is None and dlg.styles.count() == 4)
-    assert len(engine.calls) == 3
+    assert len(engine.calls) == 4
     assert dlg.choices[-1].icon is None
     assert dlg.choices[-1].uuid == str(UUID(int=2))
     dlg.styles.setCurrentIndex(3)
     wait_until(lambda: dlg.job is None)
-    assert len(engine.calls) == 4
+    assert len(engine.calls) == 5
     assert engine.calls[-1][2]["speaker_uuid"] == [str(UUID(int=2))]
     assert dlg.choices[-1].icon is not None and dlg.choices[-1].portrait is not None
     assert dlg.generate.isEnabled()
     dlg.styles.setCurrentIndex(0)
     dlg.styles.setCurrentIndex(3)
-    assert len(engine.calls) == 4  # in-dialog cache
+    assert len(engine.calls) == 5  # in-dialog cache
 
 
 def test_transient_image_error_retries_on_selection(editor, engine):
@@ -413,7 +427,7 @@ def test_transient_image_error_retries_on_selection(editor, engine):
     dialog = editor.voice_dialog
     dialog.script.setPlainText(SCRIPT)
     wait_until(lambda: dialog.job is None and dialog.styles.count() == 2)
-    assert len(engine.calls) == 3
+    assert len(engine.calls) == 4
     assert "画像の取得に失敗" in dialog.status.text() and dialog.generate.isEnabled()
     engine.art = art_fixture()
     dialog.styles.setCurrentIndex(1)

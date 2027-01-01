@@ -1,5 +1,6 @@
 """Local talk generation. The window-modal dialog owns its worker until completion."""
 
+import os
 from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt
@@ -15,7 +16,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from . import voice_art, voicevox
+from . import voice_art, voice_start, voicevox
 from .controls import button, combo, label, row
 from .model import Credit
 
@@ -74,7 +75,9 @@ class VoiceDialog(QDialog):
         details.addWidget(self.speaker_name)
         details.addWidget(self.speaker_style)
         details.addWidget(self.styles)
-        details.addWidget(self.load, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.service = editor.voice_service
+        self.settings = button("自動準備を設定", "voiceSettings", self.configure)
+        details.addWidget(row(self.load, None, self.settings))
         selection = QHBoxLayout()
         selection.addWidget(self.portrait)
         selection.addLayout(details, 1)
@@ -128,8 +131,62 @@ class VoiceDialog(QDialog):
 
     def open(self):
         super().open()
-        self.fetch()
+        if self.service.job:
+            self.status.setText("公式エンジンを準備中…")
+            self.styles.setPlaceholderText("起動待ち")
+            self.update_controls()
+        else:
+            self.fetch()
         self.script.setFocus()
+
+    def ready(self):
+        self.update_controls()
+        if self.service.error:
+            self.styles.setPlaceholderText("未接続")
+            self.status.setText(self.service.error)
+        else:
+            self.fetch()
+
+    def configure(self):
+        if self.service.approved:
+            try:
+                voice_start.save_setting(None)
+            except voicevox.VoiceError as e:
+                self.status.setText(str(e))
+                return
+            self.service.approved = None
+            self.status.setText("自動準備を解除しました。起動中の音声処理は継続します。")
+            self.update_controls()
+            return
+        if os.name != "nt":
+            self.status.setText("自動準備は Windows 版で利用できます。")
+            return
+        filename, _ = QFileDialog.getOpenFileName(
+            self,
+            "確認済みの公式 VOICEVOX ENGINE を選択",
+            "",
+            "エンジン (run.exe)",
+            options=QFileDialog.Option.DontResolveSymlinks,
+        )
+        if filename:
+            self.engine = voicevox.Engine()
+            self.run("実行ファイルを確認", lambda *_: voice_start.fingerprint(filename, self.engine))
+
+    def approve(self, pair):
+        if not self.editor.ask(
+            "公式配布元から入手し、フォルダー全体を信頼できる場合のみ許可してください。"
+            "署名や配布元は自動検証できません。今後、アプリ起動時に必要ならこのファイルを起動しますか？"
+            f"\n{pair[0]}\nSHA-256  {pair[1]}"
+        ):
+            self.status.setText("登録を取り消しました。")
+            return
+        try:
+            voice_start.save_setting(pair)
+        except voicevox.VoiceError as e:
+            self.status.setText(str(e))
+            return
+        self.service.approved = pair
+        self.fetch()
 
     def pick_style(self):
         if self.styles.isEnabled():
@@ -138,7 +195,9 @@ class VoiceDialog(QDialog):
 
     def update_controls(self):
         idle = self.job is None
-        self.load.setEnabled(idle)
+        self.load.setEnabled(idle and not self.service.job)
+        self.settings.setEnabled(self.load.isEnabled())
+        self.settings.setText("自動準備を解除" if self.service.approved else "自動準備を設定")
         self.script.setReadOnly(not idle and self.job.kind == "音声を生成")
         self.styles.setEnabled(idle and bool(self.styles.count()))
         self.portrait.setEnabled(self.styles.isEnabled())
@@ -205,7 +264,14 @@ class VoiceDialog(QDialog):
         self.attempted.clear()
         self.styles.clear()
         self.engine = voicevox.Engine()
-        self.run("話者を取得", lambda stop, report: voice_art.catalog(self.engine, report, max_groups=2))
+
+        def catalog(stop, report):
+            self.service.prepare(self.engine)
+            return voice_art.catalog(self.engine, report, max_groups=2)
+
+        self.run("話者を取得", catalog)
+        if self.service.approved:
+            self.status.setText("公式エンジンを準備して話者を取得中…")
 
     def create(self):
         filename, _ = QFileDialog.getSaveFileName(
@@ -230,7 +296,12 @@ class VoiceDialog(QDialog):
             filename,
             Credit(notice=self.credit.text(), terms=TERMS, source="https://voicevox.hiroshiba.jp/"),
         )
-        self.run("音声を生成", lambda stop, report: voicevox.generate(*args))
+
+        def generate(stop, report):
+            voice_start.verify(self.engine)
+            return voicevox.generate(*args)
+
+        self.run("音声を生成", generate)
 
     def worker_done(self):
         job, self.job = self.job, None
@@ -245,6 +316,8 @@ class VoiceDialog(QDialog):
                 if isinstance(job.error, voicevox.VoiceError)
                 else "処理できませんでした。VOICEVOX と保存先を確認してください。"
             )
+        elif job.kind == "実行ファイルを確認":
+            self.approve(job.result)
         elif job.kind == "話者を取得":
             self.choices = job.result
             self.attempted.update(c.key for c in self.choices if c.prefetched)

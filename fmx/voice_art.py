@@ -244,7 +244,9 @@ def group_art(engine, budget, uuid, keys, prefer=None):
         if prefer in keys and isinstance(info, dict) and resource_path(info.get("portrait")):
             keys = {prefer}
         result = images(info, keys, budget.deadline, reader.load)
-        issue = reader.issue or (NO_IMAGE if isinstance(info, dict) else BAD_IMAGE)
+        # images() substitutes the available portrait for a missing icon (and
+        # vice versa). A substitute must not hide a transient transport error.
+        issue = reader.issue or ("" if isinstance(info, dict) else BAD_IMAGE)
         return Artwork(result, issue)
     except voicevox.VoiceError as error:
         engine.checkpoint()
@@ -308,8 +310,11 @@ def catalog(engine, report=lambda _: None, max_groups=None):
                 result = future.result()
                 art.update(result)
                 for key, (icon, portrait) in result.items():
+                    issue = getattr(result, "issue", "")
                     if icon is None and portrait is None:
-                        issues[key] = getattr(result, "issue", NO_IMAGE)
+                        issues[key] = issue or NO_IMAGE
+                    elif issue and issue != BAD_IMAGE:
+                        issues[key] = issue
                 report(done * 100 // len(jobs))
     engine.checkpoint()
     return [
@@ -332,7 +337,7 @@ def selected_art(engine, choice):
         return choice
     art = group_art(engine, ArtBudget(monotonic() + 6), choice.uuid, {choice.key})
     icon, portrait = art.get(choice.key, (None, None))
-    issue = "" if portrait or icon else art.issue
+    issue = art.issue or ("" if portrait or icon else NO_IMAGE)
     return replace(choice, icon=icon or choice.icon, portrait=portrait or choice.portrait, issue=issue)
 
 

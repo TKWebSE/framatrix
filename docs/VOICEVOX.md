@@ -22,6 +22,6 @@
 
 ### 話者画像の確認
 
-[公式 Engine 0.26.2](https://github.com/VOICEVOX/voicevox_engine/blob/0.26.2/voicevox_engine/metas/metas_store.py) の URL 形式は、要求したホストと [ファイルの SHA-256](https://github.com/VOICEVOX/voicevox_engine/blob/0.26.2/voicevox_engine/resource_manager.py) を使います。画像の先読みが通信エラーで失敗した場合は、そのスタイルの初回選択時に1回だけ再試行します。形式やハッシュが不正な場合に検査を緩めることはありません。画像がない場合、検査の不合格、タイムアウト、取得失敗を区別します。通信が戻ったら一覧を再取得してください。
+[公式 Engine 0.26.2](https://github.com/VOICEVOX/voicevox_engine/blob/0.26.2/voicevox_engine/metas/metas_store.py) の URL 形式は、要求したホストと [ファイルの SHA-256](https://github.com/VOICEVOX/voicevox_engine/blob/0.26.2/voicevox_engine/resource_manager.py) を使います。顔かイラストの片方だけでも先読みが通信エラーで失敗した場合は、そのスタイルの初回選択時に1回だけ再試行します。形式やハッシュが不正な場合に検査を緩めることはありません。画像がない場合、検査の不合格、タイムアウト、取得失敗を区別します。通信が戻ったら一覧を再取得してください。
 
 Windows 実機では起動済みの公式エンジンで話者を切り替え、顔・イラスト・名前が同じスタイルに追従することを確認してください。自動テストと README の画像には模擬エンジンを使っています。

@@ -191,7 +191,7 @@ class VoiceDialog(QDialog):
         choice = self.choices[index]
         self.editor.last_voice = (choice.uuid, choice.name, choice.key)
         self.show_art_status()
-        if choice.uuid is None or choice.key in self.attempted or (choice.icon and choice.portrait):
+        if choice.uuid is None or choice.key in self.attempted:
             return
         self.attempted.add(choice.key)
         self.engine = voicevox.Engine()

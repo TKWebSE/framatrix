@@ -203,10 +203,8 @@ def prepare(editor, engine):
     assert dlg.isVisible()
     assert not dlg.script.acceptDrops() and not dlg.script.viewport().acceptDrops()
     dlg.findChild(QPlainTextEdit, "script").setPlainText(SCRIPT)
-    assert not engine.calls
     guide = dlg.findChild(QLabel, "confirmGuide")
     assert guide.isVisible() and "規約を確認したら" in guide.text() and "クレジット" in guide.text()
-    click(dlg, "loadSpeakers", wait=False)
     styles = dlg.findChild(QComboBox, "voiceStyle")
     wait_until(lambda: styles.count() == 2 and dlg.job is None, timeout=10)
     assert engine.calls == [
@@ -394,7 +392,6 @@ def test_unloaded_choice_fetches_only_on_selection(editor, engine):
     click(editor, "voicevox")
     dlg = editor.voice_dialog
     dlg.script.setPlainText(SCRIPT)
-    click(dlg, "loadSpeakers", wait=False)
     wait_until(lambda: dlg.job is None and dlg.styles.count() == 4)
     assert len(engine.calls) == 3
     assert dlg.choices[-1].icon is None
@@ -415,7 +412,6 @@ def test_transient_image_error_retries_on_selection(editor, engine):
     click(editor, "voicevox")
     dialog = editor.voice_dialog
     dialog.script.setPlainText(SCRIPT)
-    click(dialog, "loadSpeakers", wait=False)
     wait_until(lambda: dialog.job is None and dialog.styles.count() == 2)
     assert len(engine.calls) == 3
     assert "画像の取得に失敗" in dialog.status.text() and dialog.generate.isEnabled()
@@ -424,4 +420,36 @@ def test_transient_image_error_retries_on_selection(editor, engine):
     wait_until(lambda: dialog.job is None)
     assert dialog.choices[1].portrait is not None and dialog.generate.isEnabled()
     assert dialog.credit.text() == "VOICEVOX:テスト話者"
+    assert all(call[0] == "GET" for call in engine.calls)
+
+
+def test_auto_load_priority_retry_and_previous(editor, engine):
+    original = engine.speakers[0]
+    engine.speakers = []
+    click(editor, "voicevox")
+    d = editor.voice_dialog
+    d.script.setPlainText(SCRIPT)
+    wait_until(lambda: d.job is None)
+    assert (
+        not d.styles.isEnabled() and not d.generate.isEnabled() and "未取得" in d.styles.placeholderText()
+    )
+    engine.speakers = [
+        original,
+        {"name": "春日部つむぎ", "styles": [{"id": 55, "name": "標準"}]},
+        {"name": "ずんだもん", "styles": [{"id": 56, "name": "小声"}, {"id": 57, "name": "ノーマル"}]},
+    ]
+    click(d, "loadSpeakers", wait=False)
+    wait_until(lambda: d.job is None)
+    assert d.styles.currentData() == ("ずんだもん", 57)
+    assert d.credit.text() == "VOICEVOX:ずんだもん" and d.script.toPlainText() == SCRIPT
+    d.styles.setCurrentIndex(1)
+    d.reject()
+    click(editor, "voicevox")
+    d = editor.voice_dialog
+    wait_until(lambda: d.job is None)
+    assert d.styles.currentData() == ("テスト話者", 42) and not d.script.toPlainText()
+    engine.speakers = engine.speakers[1:2]
+    click(d, "loadSpeakers", wait=False)
+    wait_until(lambda: d.job is None)
+    assert d.styles.currentData() == ("春日部つむぎ", 55)
     assert all(call[0] == "GET" for call in engine.calls)

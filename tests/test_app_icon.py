@@ -34,11 +34,20 @@ def test_editor_inherits_application_icon(tmp_path):
 
 
 if __name__ == "__main__":
+    from unittest.mock import Mock
+
+    from fmx import voice_start
+
+    # This subprocess has no pytest fixtures. Never consult a real registration.
+    voice_start.read_setting = lambda: None
+    voice_start.launch = Mock(side_effect=AssertionError("unexpected engine startup"))
     execute = QApplication.exec
 
     def inspect_window(app):
         app.processEvents()
         editor = next(w for w in app.topLevelWidgets() if isinstance(w, QMainWindow))
+        assert not editor.voice_service.approved and not editor.voice_service.job
+        voice_start.launch.assert_not_called()
         assert editor.isVisible() and "FRAMATRIX" in editor.windowTitle()
         for icon in (app.windowIcon(), editor.windowIcon(), editor.windowHandle().icon()):
             assert not icon.pixmap(32, 32).isNull()

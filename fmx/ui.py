@@ -641,6 +641,10 @@ class MainWindow(QMainWindow):
         job, service.job = service.job, None
         job.wait()
         job.deleteLater()
+        if self.closing:
+            if not self.job:
+                self.close()
+            return
         service.error = (
             str(job.error)
             if isinstance(job.error, VoiceError)
@@ -1458,8 +1462,9 @@ class MainWindow(QMainWindow):
             return
         if self.voice_service.job:
             self.closing = True
+            self.timer.stop()
+            self.setDisabled(True)
             self.voice_service.engine.cancel()
-            self.voice_service.job.finished.connect(self.close)
             event.ignore()
             return
         self.voice_service.shutdown()

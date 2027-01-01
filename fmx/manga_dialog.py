@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import storage, voice_art, voicevox
+from . import storage, voice_art, voice_start, voicevox
 from .controls import button, combo, label, row, spin
 from .manga import DEFAULT_LINES, FPS, Draft, ImageChanged, build, image_digest, scene_lengths
 from .model import check_public_url, require
@@ -431,7 +431,7 @@ class MangaDialog(QDialog):
         if self.job is not None or self.silent.isChecked() or not 0 <= index < len(self.choices):
             return
         choice = self.choices[index]
-        if choice.uuid is None or choice.key in self.attempted or (choice.icon and choice.portrait):
+        if choice.uuid is None or choice.key in self.attempted:
             return
         self.attempted.add(choice.key)
         self.run("選択した話者画像を取得", lambda stop, report: voice_art.selected_art(self.engine, choice))
@@ -440,7 +440,12 @@ class MangaDialog(QDialog):
         self.choices = []
         self.attempted.clear()
         self.styles.clear()
-        self.run(FETCH, lambda stop, report: voice_art.catalog(self.engine, report, max_groups=2))
+
+        def load(stop, report):
+            voice_start.verify(self.engine)
+            return voice_art.catalog(self.engine, report, max_groups=2)
+
+        self.run(FETCH, load)
 
     def create(self):
         draft = self.draft()

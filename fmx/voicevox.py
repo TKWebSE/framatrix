@@ -338,7 +338,7 @@ def generate(engine, project, frame, lane, text, style_id, filename, credit=None
         engine.checkpoint()
         if guard is not None:
             guard()
-        with storage.output(project, path, ".wav", False) as partial:
+        with storage.output(project, path, ".wav", False, guard=guard) as partial:
             with storage.scratch_writer(partial) as out:
                 out.write(wav)
                 out.flush()

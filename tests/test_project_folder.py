@@ -8,10 +8,10 @@ from threading import Event
 import pytest
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
-from fmx import export_path, media, project_folder, storage
-from fmx.model import Project
+from fmx import export_path, media, project_folder, render, storage
+from fmx.model import Clip, Project
 from fmx.modes import ModeDialog
-from tests.test_ui import click, dialogs, new_project, settle, wait_until, window  # noqa: F401
+from tests.test_ui import choose, click, dialogs, new_project, settle, wait_until, window  # noqa: F401
 from tests.test_voicevox_ui import audition, editor, engine, prepare  # noqa: F401
 
 
@@ -150,3 +150,190 @@ def test_managed_preview_no_file_confirmed_audio_no_dialog_and_unique(
     assert storage.load(path) == editor.project
     click(editor, "undo")
     assert first.read_bytes() == second.read_bytes() == engine.wav
+
+
+def test_distinct_marker_ids_and_pinned_marker_exchange(tmp_path):
+    path, _ = project_folder.create(tmp_path, "a", Project())
+    other, _ = project_folder.create(tmp_path, "b", Project())
+    area = project_folder.for_project(path)
+    marker = path.parent / project_folder.MARKER
+    assert marker.read_bytes() != (other.parent / project_folder.MARKER).read_bytes()
+    old = marker.with_name("marker-original")
+    marker.rename(old)
+    marker.write_bytes(old.read_bytes())
+    with pytest.raises(ValueError, match="変更"):
+        area.check()
+
+
+@pytest.mark.parametrize("which", ["root", "marker", "audio", "exports"])
+def test_open_editor_does_not_reacquire_another_area(window, tmp_path, still, monkeypatch, dialogs, which):
+    path, rev = project_folder.create(tmp_path, "a", Project())
+    root = path.parent
+    window.replace(Project(), path, rev)
+    pinned = window.managed_area
+    click(window, "addText")
+    before = window.project
+    if which == "root":
+        other, _ = project_folder.create(tmp_path, "b", Project(width=720, height=1280))
+        root.rename(tmp_path / "a-old")
+        other.parent.rename(root)
+    elif which == "marker":
+        marker = root / project_folder.MARKER
+        marker.rename(root / "marker-old")
+    else:
+        folder = root / ("exports" if which == "exports" else "assets/audio")
+        folder.rename(folder.with_name(folder.name + "-old"))
+        folder.mkdir()
+    files_before = {x.relative_to(root): x.read_bytes() for x in root.rglob("*") if x.is_file()}
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_a, **_kw: pytest.fail("must refuse"))
+    window.save()
+    window.import_paths([str(still)])
+    window.export()
+    settle(window)
+    assert len(dialogs) == 3 and all("変更" in msg for msg in dialogs)
+    assert window.project == before and window.managed_area is pinned
+    assert {x.relative_to(root): x.read_bytes() for x in root.rglob("*") if x.is_file()} == files_before
+
+
+def test_voice_generation_after_managed_root_swap_never_prompts_or_sends(
+    editor, engine, audition, tmp_path, monkeypatch
+):
+    path, rev = project_folder.create(tmp_path, "a", editor.project)
+    editor.replace(editor.project, path, rev)
+    d = prepare(editor, engine)
+    root = path.parent
+    other, _ = project_folder.create(tmp_path, "b", Project())
+    root.rename(tmp_path / "a-old")
+    other.parent.rename(root)
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_a, **_kw: pytest.fail("must refuse"))
+    click(d, "generateVoice", wait=False)
+    assert d.job is None and "変更" in d.status.text()
+    assert all(call[0] == "GET" for call in engine.calls)
+    assert not list((root / "assets/audio").iterdir()) and not editor.project.assets
+
+
+def test_voice_managed_marker_removed_during_synthesis_aborts_before_publish(editor, engine, tmp_path):
+    path, rev = project_folder.create(tmp_path, "a", editor.project)
+    editor.replace(editor.project, path, rev)
+    d = prepare(editor, engine)
+    engine.release.clear()
+    click(d, "generateVoice", wait=False)
+    wait_until(engine.entered.is_set)
+    marker = path.parent / project_folder.MARKER
+    marker.rename(marker.with_name("marker-old"))
+    engine.release.set()
+    wait_until(lambda: d.job is None)
+    assert editor.voice_dialog is d and "変更" in d.status.text()
+    assert not list((path.parent / "assets/audio").iterdir()) and not editor.project.assets
+
+
+def test_managed_confirmed_voice_cancel_has_no_file(editor, engine, tmp_path):
+    path, rev = project_folder.create(tmp_path, "a", editor.project)
+    editor.replace(editor.project, path, rev)
+    d = prepare(editor, engine)
+    engine.release.clear()
+    click(d, "generateVoice", wait=False)
+    wait_until(engine.entered.is_set)
+    d.reject()
+    engine.release.set()
+    wait_until(lambda: d.job is None)
+    assert not list((path.parent / "assets/audio").iterdir()) and not editor.project.assets
+
+
+def tiny_project():
+    p = Project(width=640, height=360)
+    p.tracks[0].clips = [Clip(text="Sample", length=6)]
+    return p
+
+
+def test_managed_export_uses_exports_directory_and_cancel_creates_no_file(window, tmp_path, monkeypatch):
+    p = tiny_project()
+    path, rev = project_folder.create(tmp_path, "a", p)
+    window.replace(p, path, rev)
+    folder = path.parent / "exports"
+    proposals = []
+
+    def cancel_dialog(_parent, _title, initial, _pattern, **_kw):
+        proposals.append(Path(initial))
+        return "", ""
+
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", cancel_dialog)
+    click(window, "exportVideo")
+    assert proposals[0].parent == folder and not list(folder.iterdir())
+    out = folder / "test.mp4"
+    choose(monkeypatch, "getSaveFileName", out)
+    click(window, "exportVideo")
+    assert media.inspect(out)["streams"][0]["codec_name"] == "h264"
+
+
+@pytest.mark.parametrize("stage", ["dialog", "publish"])
+def test_managed_export_rejects_child_exchange(window, tmp_path, monkeypatch, dialogs, stage):
+    p = tiny_project()
+    path, rev = project_folder.create(tmp_path, "a", p)
+    window.replace(p, path, rev)
+    folder = path.parent / "exports"
+    renamed = path.parent / "exports-old"
+    out = folder / "test.mp4"
+
+    def swap():
+        folder.rename(renamed)
+        folder.mkdir()
+
+    if stage == "dialog":
+
+        def choose_and_swap(_parent, _title, initial, _pattern, **_kw):
+            assert Path(initial).parent == folder
+            swap()
+            return str(out), ""
+
+        monkeypatch.setattr(QFileDialog, "getSaveFileName", choose_and_swap)
+    else:
+        verify = render._verify
+
+        def verify_then_swap(*args):
+            verify(*args)
+            swap()
+
+        monkeypatch.setattr(render, "_verify", verify_then_swap)
+        choose(monkeypatch, "getSaveFileName", out)
+    click(window, "exportVideo")
+    assert dialogs and "変更" in dialogs[-1]
+    assert renamed.is_dir() and not out.exists() and not (renamed / "test.mp4").exists()
+
+
+def test_save_as_explicitly_leaves_management_but_never_adopts_another_marker(
+    window, tmp_path, monkeypatch, dialogs
+):
+    path, rev = project_folder.create(tmp_path, "a", Project())
+    other, _ = project_folder.create(tmp_path, "b", Project(width=720, height=1280))
+    before = other.read_bytes()
+    window.replace(Project(), path, rev)
+    pinned = window.managed_area
+    click(window, "addText")
+    choose(monkeypatch, "getSaveFileName", other)
+    click(window, "saveAs")
+    assert window.path == path and window.managed_area is pinned and other.read_bytes() == before
+    assert dialogs and "別の管理プロジェクト" in dialogs[-1]
+    standalone = tmp_path / "recover.fmx"
+    choose(monkeypatch, "getSaveFileName", standalone)
+    click(window, "saveAs")
+    assert window.path == standalone and window.managed_area is None
+    assert storage.load(standalone) == window.project and other.read_bytes() == before
+
+
+def test_creation_rejects_parent_exchange_before_write(tmp_path, monkeypatch):
+    parent = tmp_path / "Videos"
+    parent.mkdir()
+    moved = tmp_path / "Videos-old"
+    save = storage.save
+
+    def save_after_exchange(*args, **kwargs):
+        parent.rename(moved)
+        parent.mkdir()
+        return save(*args, **kwargs)
+
+    monkeypatch.setattr(storage, "save", save_after_exchange)
+    with pytest.raises(ValueError, match="変更"):
+        project_folder.create(parent, "a", Project())
+    assert not list(parent.iterdir())
+    assert not (moved / "a/project.fmx").exists() and not (moved / "a/.fmx-managed").exists()

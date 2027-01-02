@@ -1,6 +1,7 @@
 """Explicit local project areas; no automatic migration of legacy projects."""
 
 import os
+import re
 import stat
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -44,15 +45,36 @@ def _directory(path):
     return path.lstat()
 
 
-def create(parent, name, project):
+def _read_marker(root):
+    marker = storage.local(root / MARKER)
+    info = marker.lstat()
+    require(stat.S_ISREG(info.st_mode), "プロジェクト管理情報が不正です。")
+    with marker.open("rb") as stream:
+        storage.unchanged(info, os.fstat(stream.fileno()))
+        data = stream.read(len(SIGNATURE) + 34)
+        require(
+            data.startswith(SIGNATURE)
+            and re.fullmatch(rb"[0-9a-f]{32}\n", data[len(SIGNATURE) :]) is not None,
+            "プロジェクト管理情報が不正です。",
+        )
+        storage.unchanged(info, os.fstat(stream.fileno()))
+    storage.unchanged(info, storage.local(marker).lstat())
+    return info, data
+
+
+def create(parent, name, project, *, with_area=False):
     """Create a new directory and file exclusively; never modify an existing folder."""
     parent = storage.local(parent)
     owner = _directory(parent)
     name = valid_name(name)
     require(export_path.accessible(parent, writing=True), "作成先の書き込み権限を確認してください。")
+
+    def parent_check():
+        require(os.path.samestat(owner, _directory(parent)), "選択したフォルダが変更されました。")
+
     for index in range(1, 1000):
         root = storage.check_path(parent / (name if index == 1 else f"{name}-{index:03d}"))
-        require(os.path.samestat(owner, _directory(parent)), "選択したフォルダが変更されました。")
+        parent_check()
         try:
             root.mkdir()
             break
@@ -60,45 +82,74 @@ def create(parent, name, project):
             continue
     else:
         raise ValueError("同名のフォルダが多すぎます。別の名前を指定してください。")
+    parent_check()
     identity = _directory(root)
+    dirs = []
 
     def check():
+        parent_check()
         require(os.path.samestat(identity, _directory(root)), "プロジェクトフォルダが変更されました。")
+        for sub, before in dirs:
+            require(os.path.samestat(before, _directory(root / sub)), "素材フォルダが変更されました。")
+        parent_check()
 
     for sub in FOLDERS:
         check()
         path = storage.local(root / sub)
         path.mkdir()
-    check()
+        dirs.append((sub, _directory(path)))
+        check()
     path = root / FILE
-    revision = storage.save(project, path)
+    revision = storage.save(project, path, guard=check)
     check()
-    # The marker is committed last. A failed creation never marks an incomplete
-    # directory as managed and never removes anything the user might have put there.
+    # The marker is committed last. Its unique ID plus file identity is pinned.
+    token = SIGNATURE + uuid4().hex.encode("ascii") + b"\n"
     with storage.local(root / MARKER).open("xb") as stream:
-        stream.write(SIGNATURE)
+        info = os.fstat(stream.fileno())
+        check()
+        stream.write(token)
         stream.flush()
         os.fsync(stream.fileno())
-    return path, revision
+        check()
+    check()
+    marker, data = _read_marker(root)
+    require(os.path.samestat(info, marker) and data == token, "プロジェクト管理情報が変更されました。")
+    area = Area(root, identity, marker, token, tuple(dirs))
+    area.check()
+    check()
+    current = storage.project_revision(path)
+    storage.unchanged(revision.stat, current.stat)
+    require(current.digest == revision.digest, "プロジェクトが変更されました。")
+    check()
+    area.check()
+    return (path, revision, area) if with_area else (path, revision)
 
 
 @dataclass(frozen=True)
 class Area:
     root: Path
     owner: os.stat_result
+    marker: os.stat_result
+    token: bytes
+    dirs: tuple[tuple[str, os.stat_result], ...]
 
     def check(self):
-        require(
-            os.path.samestat(self.owner, _directory(self.root)),
-            "プロジェクトフォルダが変更されました。開き直してください。",
-        )
+        message = "プロジェクトの管理フォルダが変更されました。元の状態に戻すか開き直してください。"
+        try:
+            require(os.path.samestat(self.owner, _directory(self.root)), message)
+            marker, token = _read_marker(self.root)
+            storage.unchanged(self.marker, marker)
+            require(token == self.token, message)
+            for sub, owner in self.dirs:
+                require(os.path.samestat(owner, _directory(self.root / sub)), message)
+            require(os.path.samestat(self.owner, _directory(self.root)), message)
+        except (OSError, ValueError) as error:
+            raise ValueError(message) from error
 
     def directory(self, sub):
         self.check()
         require(sub in FOLDERS)
-        path = storage.local(self.root / sub)
-        _directory(path)
-        return path
+        return storage.local(self.root / sub)
 
     def guard(self, path, owner):
         self.check()
@@ -113,8 +164,9 @@ class Area:
         )
 
     def new_file(self, kind, extension, stem):
-        folder = self.directory(f"assets/{KINDS[kind]}")
-        owner = _directory(folder)
+        sub = f"assets/{KINDS[kind]}"
+        folder = self.directory(sub)
+        owner = dict(self.dirs)[sub]
         # UUID + existing no-overwrite storage transaction handle independent editors.
         require(extension in storage.MEDIA)
         stem = "".join(c if c.isalnum() or c in "-_" else "_" for c in stem[:48]) or kind
@@ -123,19 +175,39 @@ class Area:
         return path, owner
 
 
+def _is_project_file(path):
+    name = Path(path).name
+    return name == FILE or (os.name == "nt" and name.casefold() == FILE)
+
+
 def for_project(path):
-    if path is None or Path(path).name != FILE:
+    """Pin only when opening/creating a project, never while acting on an open edit."""
+    if path is None or not _is_project_file(path):
         return None  # Existing standalone projects keep their old save behavior.
     root = storage.local(Path(path).parent)
-    marker = storage.local(root / MARKER)
+    owner = _directory(root)
     try:
-        info = marker.lstat()
+        storage.local(root / MARKER).lstat()
     except FileNotFoundError:
+        require(os.path.samestat(owner, _directory(root)), "プロジェクトフォルダが変更されました。")
         return None
-    require(stat.S_ISREG(info.st_mode), "プロジェクト管理情報が不正です。")
-    with marker.open("rb") as stream:
-        require(stream.read(len(SIGNATURE) + 1) == SIGNATURE, "プロジェクト管理情報が不正です。")
-    return Area(root, _directory(root))
+    marker, token = _read_marker(root)
+    dirs = tuple((sub, _directory(root / sub)) for sub in FOLDERS)
+    area = Area(root, owner, marker, token, dirs)
+    area.check()
+    return area
+
+
+def standalone_target(path):
+    # Save As to a different file never silently adopts another management marker.
+    if not _is_project_file(path):
+        return
+    marker = storage.local(Path(path).parent / MARKER)
+    try:
+        marker.lstat()
+    except FileNotFoundError:
+        return
+    raise ValueError("別の管理プロジェクトには上書きできません。別の名前またはフォルダを選んでください。")
 
 
 def copy_asset(area, project, asset, stop):
@@ -151,7 +223,9 @@ def copy_asset(area, project, asset, stop):
     before = source.stat()
     require(stat.S_ISREG(before.st_mode), "通常のファイルを選んでください。")
     area.guard(path, owner)
-    with storage.output(project, path, path.suffix, False) as partial:
+    with storage.output(
+        project, path, path.suffix, False, guard=lambda: area.guard(path, owner)
+    ) as partial:
         with source.open("rb") as src, storage.scratch_writer(partial) as dst:
             storage.unchanged(before, os.fstat(src.fileno()))
             written = 0

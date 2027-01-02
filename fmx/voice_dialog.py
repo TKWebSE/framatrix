@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from . import project_folder, voice_art, voice_start, voicevox
+from . import voice_art, voice_start, voicevox
 from .controls import button, combo, label, row
 from .model import Credit
 from .voice_preview import AudioPreview
@@ -299,9 +299,10 @@ class VoiceDialog(QDialog):
         if 0 <= index < len(self.choices):
             issue = self.choices[index].issue
             try:
-                managed = project_folder.for_project(self.editor.path) is not None
-            except (ValueError, OSError):
-                managed = False
+                managed = self.editor.managed() is not None
+            except (ValueError, OSError) as error:
+                self.status.setText(str(error) + " 試聴のみできます。")
+                return
             self.status.setText(
                 f"{issue}。音声は選べます。「話者を再取得」で再試行できます。"
                 if issue
@@ -400,7 +401,7 @@ class VoiceDialog(QDialog):
             return
         guard = None
         try:
-            area = project_folder.for_project(self.editor.path)
+            area = self.editor.managed()
             if area is not None:
                 path, owner = area.new_file("audio", ".wav", "narration")
                 filename = str(path)

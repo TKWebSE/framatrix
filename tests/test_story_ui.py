@@ -270,3 +270,52 @@ def test_story_landscape_selection_reuses_library_and_script(window, monkeypatch
     settle(window)
     assert (window.project.width, window.project.height) == (1920, 1080)
     assert storage.load(window.path) == window.project
+
+
+def test_story_catalog_failure_stale_voice_and_retry_gate(window, monkeypatch, tmp_path, engine):
+    actor = synthetic(tmp_path / "actor.png", "red")
+    click(window, "autoGenerate")
+    wait_until(lambda: window.manga_dialog.job is None)
+    window.manga_dialog.template.setCurrentIndex(1)
+    d = window.manga_dialog
+    wait_until(lambda: d.job is None)
+    register(d, monkeypatch, "キャラA", actor, voice_index=1)
+    d.tabs.setCurrentIndex(1)
+    add_scene(d, monkeypatch, 0, 0)
+    d.silent.setChecked(False)
+    d.confirmed.setChecked(True)
+    assert d.voice_ready and d.generate.isEnabled()
+    profiles, draft = d.profiles, d.draft()
+    monkeypatch.setattr(
+        QFileDialog,
+        "getExistingDirectory",
+        lambda *a, **kw: (_ for _ in ()).throw(AssertionError("stale voice cannot choose destination")),
+    )
+    original = engine.manifest
+    d.tabs.setCurrentIndex(0)
+    engine.manifest = {}
+    click(d, "storyLoadVoices", wait=False)
+    wait_until(lambda: d.job is None)
+    assert not d.voice_ready and not d.generate.isEnabled()
+    d.create()
+    d.silent.setChecked(True)
+    assert d.generate.isEnabled()  # Silent authoring needs no current engine.
+    d.silent.setChecked(False)
+    assert not d.generate.isEnabled()
+
+    engine.manifest = original
+    original_style = engine.speakers[0]["styles"][0]["name"]
+    engine.speakers[0]["styles"][0]["name"] = "異なるスタイル"
+    click(d, "storyLoadVoices", wait=False)
+    wait_until(lambda: d.job is None)
+    assert d.voice_ready and not d.generate.isEnabled()
+    assert "現在の一覧にありません" in d.status.text()
+    d.create()
+    assert d.profiles == profiles and d.draft() == draft and d.confirmed.isChecked()
+    engine.speakers[0]["styles"][0]["name"] = original_style
+    click(d, "storyLoadVoices", wait=False)
+    wait_until(lambda: d.job is None)
+    assert d.voice_ready and d.generate.isEnabled()
+    assert d.profiles == profiles and d.draft() == draft
+    assert all(call[0] == "GET" for call in engine.calls)
+    d.reject()

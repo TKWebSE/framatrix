@@ -691,8 +691,19 @@ class StoryDialog(QDialog):
 
     def issue(self):
         try:
-            story.check_draft(self.draft(), self.profiles, ready=True, silent=self.silent.isChecked())
+            draft = self.draft()
+            silent = self.silent.isChecked()
+            catalog = story.check_draft(draft, self.profiles, ready=True, silent=silent)
             require(self.confirmed.isChecked(), "画像パスと利用条件を確認してください。")
+            if not silent:
+                require(self.voice_ready, "VOICEVOX の話者を取得してから生成してください。")
+                available = set(self.voices)
+                for i, scene in enumerate(draft.scenes, 1):
+                    voice = catalog[scene.speaker_id].voice
+                    require(
+                        voice is not None and (voice.name, voice.style, voice.key) in available,
+                        f"場面{i}の話者・スタイルが現在の一覧にありません。キャラクター編集で選び直してください。",
+                    )
         except ERRORS as error:
             return error_text(error)
         return ""
@@ -797,11 +808,13 @@ class StoryDialog(QDialog):
             self.voice_choices = tuple(job.result)
             self.voices = tuple((c.name, c.style, c.key) for c in self.voice_choices)
             self.voice_ready = True
+            self.update_controls()
             count = sum(c.icon is not None for c in self.voice_choices)
             self.voice_status.setText(
                 f"{len(self.voices)} スタイル取得済み・画像 {count}件。画像なしでも選択可。"
             )
-            self.status.setText(f"{len(self.voices)} スタイル取得済み。キャラクター編集で選べます。")
+            if not self.issue():
+                self.status.setText(f"{len(self.voices)} スタイル取得済み。キャラクター編集で選べます。")
         else:
             self.result_project = job.result
             self.accept()

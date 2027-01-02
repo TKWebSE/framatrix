@@ -113,6 +113,7 @@ class Settings(QDialog):
         self.name = label(self.path or "音源なし")
         self.name.setWordWrap(True)
         self.volume = QSpinBox()
+        self.volume.lineEdit().setAcceptDrops(False)
         self.volume.setRange(0, 100)
         self.volume.setSuffix(" %")
         self.volume.setValue(b.volume)

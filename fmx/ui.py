@@ -302,6 +302,7 @@ class MainWindow(QMainWindow):
             getattr(self, name)()
 
     def library(self):
+        self.asset_style = None
         self.assets = AssetList(self)
         self.assets.setObjectName("assets")
         self.assets.setToolTip(
@@ -952,7 +953,16 @@ class MainWindow(QMainWindow):
         event.accept()
         return True
 
+    def highlight_assets(self, active):
+        if active and self.asset_style is None:
+            self.asset_style = self.assets.styleSheet()
+            self.assets.setStyleSheet(self.asset_style + " border:2px solid #49D7C2;")
+        if not active and self.asset_style is not None:
+            self.assets.setStyleSheet(self.asset_style)
+            self.asset_style = None
+
     def dragLeaveEvent(self, event):
+        self.highlight_assets(False)
         self.timeline.set_placement(None)
         super().dragLeaveEvent(event)
 
@@ -961,10 +971,14 @@ class MainWindow(QMainWindow):
             self.dragMoveEvent(event)
 
     def dragMoveEvent(self, event):
-        if not self.asset_drag(event) and self._drop_paths(event):
-            event.accept(self.rect())
+        if not self.asset_drag(event):
+            allowed = bool(self._drop_paths(event))
+            self.highlight_assets(allowed)
+            if allowed:
+                event.accept(self.rect())
 
     def dropEvent(self, event):
+        self.highlight_assets(False)
         if self.asset_drag(event, drop=True):
             return
         paths = self._drop_paths(event, dropped=True)

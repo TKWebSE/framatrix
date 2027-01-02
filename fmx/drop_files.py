@@ -4,6 +4,8 @@ from PySide6.QtCore import QEvent, QObject, Qt
 
 from . import storage
 
+IMAGES = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
+
 
 class FileDrop(QObject):
     def __init__(self, widget, extensions, accept, error):
@@ -12,6 +14,7 @@ class FileDrop(QObject):
         self.accept = accept
         self.error = error
         widget.setAcceptDrops(True)
+        widget.setToolTip("クリックで選択、または PC 内の対応ファイルを1件ドロップ")
         widget.installEventFilter(self)
         self.original = None
 
@@ -48,16 +51,19 @@ class FileDrop(QObject):
         if kind == QEvent.Type.DragLeave:
             return True
         event.ignore()
+        if not widget.isEnabled() or not widget.isVisible():
+            return True
         try:
             path = self.path(event)
             if kind == QEvent.Type.Drop:
                 path = storage.local(path)
                 if not path.is_file():
                     raise ValueError("ファイルを確認してください。")
-                self.accept(path)
+                if self.accept(path) is False:
+                    return True
             elif self.original is None:
                 self.original = widget.styleSheet()
-                widget.setStyleSheet(self.original + "; border:2px solid #49D7C2;")
+                widget.setStyleSheet(self.original + " border:2px solid #49D7C2;")
             event.setDropAction(Qt.DropAction.CopyAction)
             event.accept()
         except (ValueError, OSError):

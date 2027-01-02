@@ -67,8 +67,9 @@ def dialogs(monkeypatch):
 
 
 @pytest.fixture
-def window(app, dialogs):
+def window(app, dialogs, tmp_path):
     w = MainWindow()
+    w.test_project_parent = tmp_path
     w.resize(1440, 960)
     w.show()
     settle(w)
@@ -92,6 +93,7 @@ def new_project(w, option="wideVideo"):
             target = dialog.findChild(QAbstractButton, option)
             if target and target.isVisible():
                 chosen.append(option)
+                dialog.parent_folder.setText(str(w.test_project_parent))
                 QTest.mouseClick(target, Qt.MouseButton.LeftButton)
             else:
                 dialog.reject()

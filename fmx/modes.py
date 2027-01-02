@@ -4,9 +4,10 @@ from math import gcd
 
 from PySide6.QtCore import QPointF, QSize, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QPolygonF
-from PySide6.QtWidgets import QDialog, QHBoxLayout, QToolButton, QVBoxLayout
+from PySide6.QtWidgets import QDialog, QFileDialog, QHBoxLayout, QLineEdit, QToolButton, QVBoxLayout
 
-from .controls import button, label
+from . import project_folder
+from .controls import button, label, row
 from .model import Project
 
 WIDE = "通常の横動画"
@@ -61,10 +62,26 @@ class ModeDialog(QDialog):
             QLabel#modeTitle { font-weight: bold; font-size: 18px; }
         """)
         self.project = None
+        self.parent_folder = QLineEdit()
+        self.parent_folder.setObjectName("projectParent")
+        self.parent_folder.setReadOnly(True)
+        self.parent_folder.setAccessibleName("保存先の親フォルダ")
+        try:
+            self.parent_folder.setText(str(project_folder.initial_folder()))
+        except (OSError, ValueError):
+            pass  # The user may still explicitly choose a valid local directory.
+        self.name = QLineEdit(project_folder.initial_name())
+        self.name.setObjectName("projectName")
+        self.name.setAccessibleName("プロジェクト名")
+        self.name.setMaxLength(80)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 22, 24, 20)
         layout.setSpacing(16)
         layout.addWidget(label("動画のモードを選択", "modeTitle"))
+        layout.addWidget(label("プロジェクトフォルダ"))
+        layout.addWidget(row(self.parent_folder, button("参照", "browseProjectFolder", self.browse)))
+        layout.addWidget(row(label("プロジェクト名"), self.name))
+        layout.addWidget(label("選んだ場所に新規フォルダを作成し、素材と動画をまとめます。", "hint"))
         choices = QHBoxLayout()
         choices.setSpacing(14)
         for name, key, w, h in (
@@ -91,6 +108,16 @@ class ModeDialog(QDialog):
         cancel.setAutoDefault(False)
         footer.addWidget(cancel)
         layout.addLayout(footer)
+
+    def browse(self):
+        selected = QFileDialog.getExistingDirectory(
+            self,
+            "プロジェクトの保存先を選択",
+            self.parent_folder.text(),
+            options=QFileDialog.Option.ShowDirsOnly | QFileDialog.Option.DontResolveSymlinks,
+        )
+        if selected:
+            self.parent_folder.setText(selected)
 
     def choose(self, project):
         self.project = project

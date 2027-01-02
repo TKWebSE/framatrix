@@ -16,6 +16,9 @@ Windows PCで動画を編集し、素材・音声・字幕を組み合わせて�
 
 ![編集可能な生成後タイムライン。合成図形を使った無音短編、キャラ・背景・字幕・音声トラックを分離](docs/screenshots/story-timeline.png)
 
+「新規」で Windows の標準「ビデオ」フォルダを最初に表示し、作品名の新規プロジェクトフォルダを作れます。確定した VOICEVOX ナレーションを assets/audio に自動保存し、取り込む素材のコピーも選べます。[プロジェクトフォルダの使い方](docs/PROJECT_FOLDER.md)
+
+![合成の一時 Videos フォルダを初期値に表示した実際の Linux Qt 新規作成画面](docs/screenshots/managed-project-folder.png)
 
 [VOICEVOX ナレーションの使い方と利用条件](docs/VOICEVOX.md) ・ [立ち絵の口パク・まばたき・動き](docs/PORTRAIT.md) ・ [AI 映像素材の作り方と制限](docs/COMFYUI.md) ・ [素材のクレジット管理と概要欄へのコピー](docs/CREDITS.md)
 

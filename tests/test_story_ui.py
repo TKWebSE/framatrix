@@ -6,7 +6,7 @@ from PySide6.QtCore import QTimer
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtWidgets import QApplication, QFileDialog
 
-from fmx import storage
+from fmx import project_folder, storage
 from fmx.story_dialog import ProfileEditor, SceneEditor, StoryDialog
 from tests.test_ui import choose, click, settle, wait_until
 
@@ -72,6 +72,13 @@ def test_generic_short_story_from_main_window(window, monkeypatch, tmp_path):
     a = synthetic(tmp_path / "A.png", "red")
     b = synthetic(tmp_path / "B.png", "blue")
     bg = synthetic(tmp_path / "BG.png", "green")
+    managed_path, revision = project_folder.create(tmp_path, "original", window.project)
+    original = managed_path.read_bytes()
+    window.replace(window.project, managed_path, revision)
+    managed = window.managed_area
+    assert managed is not None
+    marker = managed_path.parent / project_folder.MARKER
+    original_marker = marker.read_bytes()
     click(window, "autoGenerate")
     manga = window.manga_dialog
     manga.template.setCurrentIndex(1)
@@ -104,6 +111,15 @@ def test_generic_short_story_from_main_window(window, monkeypatch, tmp_path):
     settle(window)
     assert window.path and folder in Path(window.path).parents
     assert storage.load(window.path) == window.project
+    # Auto-generation remains a standalone output, not an implicit migration
+    # or attachment to the previously open managed project.
+    assert window.managed_area is None
+    current_revision = storage.project_revision(window.path)
+    assert window.file_revision.digest == current_revision.digest
+    storage.unchanged(window.file_revision.stat, current_revision.stat)
+    assert not (window.path.parent / project_folder.MARKER).exists()
+    assert managed_path.read_bytes() == original and marker.read_bytes() == original_marker
+    managed.check()
     assert set(p.id for p in window.story_profiles) == set(ids)
     assert {t.name for t in window.project.tracks} >= {
         "キャラ: キャラA改",

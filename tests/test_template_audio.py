@@ -8,12 +8,14 @@ from fmx import background_audio as bg
 from fmx import manga, presets, render, storage, story, voicevox
 from fmx.model import resize
 from tests.media import channels, rms
+from tests.test_manga import draft  # noqa: F401
+from tests.test_story import example  # noqa: F401
 from tests.test_ui import click, wait_until
 
-pytest_plugins = ["tests.test_manga", "tests.test_story", "tests.test_ui", "tests.test_voicevox_ui"]
+pytest_plugins = ["tests.test_ui", "tests.test_voicevox_ui"]
 
 
-def test_manga_single(draft, noise, tmp_path):
+def test_manga_single(draft, noise, tmp_path):  # noqa: F811
     before = noise[0].read_bytes()
     settings = bg.Background(str(noise[0]))
     p, path = manga.build(
@@ -33,7 +35,7 @@ def test_manga_single(draft, noise, tmp_path):
     assert noise[0].read_bytes() == before
 
 
-def test_story_loop(example, noise, tmp_path):
+def test_story_loop(example, noise, tmp_path):  # noqa: F811
     profiles, script = example
     selection = bg.snapshot(bg.Background(str(noise[0]), 20, True))
     p, path = story.build(
@@ -49,7 +51,7 @@ def test_story_loop(example, noise, tmp_path):
     assert rms(left, 4.4) > 100 and rms(right, 4.4) < 10
 
 
-def test_changed_bgm(draft, noise, tmp_path):
+def test_changed_bgm(draft, noise, tmp_path):  # noqa: F811
     selection = bg.snapshot(bg.Background(str(noise[0])))
     noise[0].write_bytes(b"changed")
     with pytest.raises(ValueError):

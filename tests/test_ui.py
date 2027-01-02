@@ -442,7 +442,9 @@ def test_ui_manage_tracks_zoom_and_retime(window):
 def test_sample_project(window, monkeypatch, tmp_path):
     w = window
     monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a, **kw: str(tmp_path))
-    click(w, "demo")
+    assert w.findChild(QAbstractButton, "demo") is None
+    w.sample()  # Development fixture remains callable; no user-facing toolbar action.
+    settle(w)
     assert w.project.duration == 900 and len(w.project.assets) == 4
     assert not w.screen.image.isNull() and w.current.text == "夕暮れの旅"
     assert w.path.parent.parent == tmp_path and w.path.is_file()

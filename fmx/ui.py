@@ -206,7 +206,6 @@ class MainWindow(QMainWindow):
             button("保存", "save", self.save),
             button("別名で保存", "saveAs", lambda: self.save(True)),
             button("自動生成モード", "autoGenerate", self.auto_generate),
-            button("サンプル", "demo", self.sample, "選択先に編集用の無音サンプルを作成"),
             None,
             self.quality,
             self.bitrate,

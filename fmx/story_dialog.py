@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import auto_layout, characters, story, voice_start, voicevox
+from . import auto_layout, characters, export_path, story, voice_start, voicevox
 from .controls import button, combo, label, row
 from .manga_dialog import FORMATS
 from .model import require
@@ -707,8 +707,13 @@ class StoryDialog(QDialog):
     def create(self):
         if self.job or self.issue():
             return
+        try:
+            initial = export_path.initial_folder()
+        except (OSError, ValueError) as error:
+            self.status.setText(str(error))
+            return
         folder = QFileDialog.getExistingDirectory(
-            self, "新規物語プロジェクトを作るフォルダー", options=NO_LINK
+            self, "新規物語プロジェクトを作るフォルダー", str(initial), options=NO_LINK
         )
         if folder:
             draft, profiles = self.draft(), self.profiles

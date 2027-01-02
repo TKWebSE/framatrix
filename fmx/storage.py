@@ -41,7 +41,7 @@ MAX_BYTES = 16 * 1024 * 1024
 # Version 4 adds the kind of transition (wipe, slide, zoom and so on) beside the dissolve.
 # Version 5 adds talking character pictures (立ち絵): variants, lip sync, blinks and motions.
 # Version 6 adds caption motion: how a caption enters and leaves, and over how many frames.
-NEWEST = 7
+NEWEST = 8
 CAPTION_STYLE = {
     name: Clip.__dataclass_fields__[name].default
     for name in ("font", "outline_color", "shadow", "shadow_color", "glow", "glow_color", "box_color")
@@ -495,7 +495,9 @@ def project_bytes(project):
     validate(project)
     record = asdict(project)
     # Only the file carries the newer number. In memory every project has version 1.
-    if any(a.speech is not None for a in project.assets):
+    if any(a.speech and a.speech.tuning for a in project.assets):
+        record["version"] = 8
+    elif any(a.speech is not None for a in project.assets):
         record["version"] = 7
     elif _moving(project):
         record["version"] = 6
@@ -526,6 +528,8 @@ def project_bytes(project):
     for obj, asset in zip(record["assets"], project.assets, strict=True):
         if asset.speech is None:
             del obj["speech"]
+        elif not asset.speech.tuning:
+            del obj["speech"]["tuning"]
         if not asset.image_digest:
             del obj["image_digest"]
         if asset.credit == Credit():
@@ -554,6 +558,8 @@ def save(project, path, overwrite=False, *, guard=None):
 def _record(cls, item, **children):
     if type(item) is dict and cls is Asset:
         item.setdefault("image_digest", "")
+        if type(item.get("speech")) is dict:
+            item["speech"].setdefault("tuning", "")
         item["speech"] = _record(Speech, item["speech"]) if "speech" in item else None
     if type(item) is dict and cls is Clip:
         for name, default in OPTIONAL.items():

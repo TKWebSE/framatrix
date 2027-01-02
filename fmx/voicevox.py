@@ -298,12 +298,35 @@ class Engine:
     def speakers(self):
         return styles(decode(self._request("GET", "/speakers")))
 
-    def synthesize(self, text, style_id, *, speed=None):
+    def analyze(self, text, style_id, *, speed=None, strict=False):
         if not valid_script(text):
             raise VoiceError(f"台本は1〜{MAX_TEXT}文字で入力してください。")
         check_id(style_id)
         params = urlencode({"text": text, "speaker": style_id})
-        body = query_body(decode(self._request("POST", "/audio_query?" + params)), speed)
+        raw = decode(self._request("POST", "/audio_query?" + params))
+        body = query_body(raw, speed)
+        if strict:
+            from .accent import check_duration
+
+            verified = decode(body)
+            check(raw.keys() <= verified.keys() | {"kana", "pauseLength"})
+            for p in raw["accent_phrases"]:
+                check(p.keys() <= {"moras", "accent", "pause_mora", "is_interrogative"})
+                for m in [*p["moras"], p.get("pause_mora")]:
+                    if m is not None:
+                        check(
+                            m.keys()
+                            <= {"text", "consonant", "consonant_length", "vowel", "vowel_length", "pitch"}
+                        )
+            check_duration(verified)
+        return body
+
+    def synthesize(self, text, style_id, *, speed=None, tuning=""):
+        body = self.analyze(text, style_id, speed=speed, strict=bool(tuning))
+        if tuning:
+            from .accent import apply
+
+            body = apply(body, tuning)
         wav = self._request("POST", f"/synthesis?speaker={style_id}", body, audio=True)
         duration(wav)
         return wav
@@ -331,7 +354,11 @@ def generate(
         require(all(Path(a.path) != path for a in project.assets), "既存素材と別の名前を指定してください。")
         if guard is not None:
             guard()
-        wav = engine.synthesize(text, style_id)
+        wav = (
+            engine.synthesize(text, style_id, tuning=speech.tuning)
+            if speech and speech.tuning
+            else engine.synthesize(text, style_id)
+        )
         seconds = duration(wav)
         length = (len(wav) - 44) * project.fps // (2 * RATE)
         require(0 < length <= 86400 * project.fps - frame, "音声の長さが配置できる範囲を超えています。")

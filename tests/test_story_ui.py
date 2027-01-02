@@ -6,7 +6,7 @@ from PySide6.QtCore import QRect, QTimer
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtWidgets import QApplication, QFileDialog
 
-from fmx import project_folder, storage
+from fmx import export_path, project_folder, storage
 from fmx.story_dialog import ProfileEditor, SceneEditor, StoryDialog
 from tests.test_ui import choose, click, settle, wait_until
 
@@ -104,6 +104,19 @@ def test_generic_short_story_from_main_window(window, monkeypatch, tmp_path):
     assert d.generate.isEnabled()
     folder = tmp_path / "generated"
     folder.mkdir()
+    videos = tmp_path / "Videos"
+    videos.mkdir()
+    monkeypatch.setattr(export_path, "initial_folder", lambda: videos)
+    before = d.draft()
+    calls = []
+    monkeypatch.setattr(
+        QFileDialog,
+        "getExistingDirectory",
+        lambda _owner, _title, initial, **kw: calls.append(initial) or "",
+    )
+    click(d, "generateStory", wait=False)
+    assert calls == [str(videos)] and d.draft() == before and d.job is None
+    assert not list(videos.iterdir()) and managed_path.read_bytes() == original
     monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a, **kw: str(folder))
     click(d, "generateStory", wait=False)
     wait_until(lambda: window.manga_dialog is None or d.job is None)

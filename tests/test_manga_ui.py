@@ -6,12 +6,13 @@ import wave
 from copy import deepcopy
 from itertools import pairwise
 from pathlib import Path
+from threading import Event
 
 import pytest
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QImage
+from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt, QTimer, QUrl
+from PySide6.QtGui import QColor, QContextMenuEvent, QDragEnterEvent, QDropEvent, QImage
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QFileDialog, QMessageBox, QPlainTextEdit
+from PySide6.QtWidgets import QApplication, QFileDialog, QMenu, QMessageBox, QPlainTextEdit
 
 from fmx import credits, storage
 from tests.test_ui import choose, click, settle, wait_until
@@ -62,7 +63,7 @@ def manga(window, engine):
 def add_image(dialog, monkeypatch, path, *, append=False):
     count = len(dialog.images)
     choose(monkeypatch, "getOpenFileNames", path)
-    click(dialog, "mangaAdd" if append else "mangaImages", wait=False)
+    QTest.mouseDClick(dialog.slots[count if append else 0], Qt.MouseButton.LeftButton)
     wait_until(lambda: dialog.job is None)
     assert len(dialog.images) == (count + 1 if append else 1), dialog.status.text()
     assert Path(dialog.images[-1]) == path
@@ -415,3 +416,242 @@ def test_manga_landscape_direction_and_crop_preview(window, manga, output, still
     settle(window)
     assert (window.project.width, window.project.height, window.project.duration) == (1920, 1080, 1800)
     assert storage.load(window.path) == window.project
+
+
+def test_slot_replace_cancel_failure_and_keyboard(manga, still, monkeypatch):
+    d = manga
+    add_image(d, monkeypatch, still)
+    blue = still.with_name("blue.png")
+    green = still.with_name("green.png")
+    for path, color in ((blue, "blue"), (green, "green")):
+        image = QImage(90, 160, QImage.Format.Format_RGB32)
+        image.fill(QColor(color))
+        assert image.save(str(path))
+    add_image(d, monkeypatch, blue, append=True)
+    d.confirmed.setChecked(True)
+    before = d.draft()
+    originals = {p: p.read_bytes() for p in (still, blue, green)}
+
+    # Cancel an occupied slot via keyboard, then fail the asynchronous replacement.
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **kw: ("", ""))
+    QTest.keyClick(d.slots[0], Qt.Key.Key_Return)
+    assert d.draft() == before
+    broken = still.with_name("broken.png")
+    broken.write_bytes(b"not an image")
+    choose(monkeypatch, "getOpenFileName", broken)
+    QTest.keyClick(d.slots[0], Qt.Key.Key_Space)
+    wait_until(lambda: d.job is None)
+    assert d.draft() == before
+    assert "画像" in d.status.text()
+
+    # Same-content duplicate is rejected without clearing the prior confirmation.
+    duplicate = still.with_name("duplicate.png")
+    duplicate.write_bytes(still.read_bytes())
+    choose(monkeypatch, "getOpenFileNames", duplicate)
+    QTest.mouseDClick(d.slots[2], Qt.MouseButton.LeftButton)
+    wait_until(lambda: d.job is None)
+    assert d.draft() == before and "重複" in d.status.text()
+
+    # Replace only slot 2; scene mapping and confirmation update on success.
+    choose(monkeypatch, "getOpenFileName", green)
+    QTest.mouseDClick(d.slots[1], Qt.MouseButton.LeftButton)
+    wait_until(lambda: d.job is None)
+    assert d.images == (str(still), str(green))
+    assert d.digests[0] == before.digests[0] and d.digests[1] != before.digests[1]
+    assert not d.confirmed.isChecked()
+    assert d.shots[1].pixmap().toImage().pixelColor(0, 0) == QColor("green")
+    assert originals == {p: p.read_bytes() for p in originals}
+
+
+def external_drop(widget, urls, actions=Qt.DropAction.CopyAction | Qt.DropAction.MoveAction):
+    mime = QMimeData()
+    mime.setUrls(urls)
+    enter = QDragEnterEvent(
+        QPoint(10, 10), actions, mime, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier
+    )
+    QApplication.sendEvent(widget, enter)
+    drop = QDropEvent(
+        QPointF(10, 10), actions, mime, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier
+    )
+    if enter.isAccepted():
+        QApplication.sendEvent(widget, drop)
+    return enter, drop
+
+
+def test_external_drop_copy_and_internal_reorder(manga, still):
+    d = manga
+    blue = still.with_name("blue.png")
+    image = QImage(90, 160, QImage.Format.Format_RGB32)
+    image.fill(QColor("blue"))
+    assert image.save(str(blue))
+    original = still.read_bytes(), blue.read_bytes()
+    enter, drop = external_drop(d.slots[0], [QUrl.fromLocalFile(str(still)), QUrl.fromLocalFile(str(blue))])
+    assert enter.isAccepted() and drop.isAccepted() and drop.dropAction() == Qt.DropAction.CopyAction
+    wait_until(lambda: d.job is None)
+    assert d.images == (str(still), str(blue))
+    d.confirmed.setChecked(True)
+    before = d.draft()
+
+    # The internal drag uses an owned slot object, never a foreign MIME index.
+    class Drag:
+        def __init__(self, source):
+            self.origin = source
+            self.mime = QMimeData()
+            self.mime.setData("application/x-framatrix-manga-slot", b"slot")
+            self.accepted = False
+
+        def source(self):
+            return self.origin
+
+        def mimeData(self):
+            return self.mime
+
+        def setDropAction(self, action):
+            self.action = action
+
+        def ignore(self):
+            self.accepted = False
+
+        def accept(self):
+            self.accepted = True
+
+    forged = Drag(None)
+    d.image_drop(forged, 1, dropped=True)
+    assert not forged.accepted and d.draft() == before
+    actual = Drag(d.slots[0])
+    d.image_drop(actual, 1, dropped=True)
+    assert actual.accepted and actual.action == Qt.DropAction.MoveAction
+    assert d.images == before.images[::-1] and d.digests == before.digests[::-1]
+    assert d.draft().lines == before.lines and d.confirmed.isChecked()
+    assert d.shots[0].pixmap().toImage().pixelColor(0, 0) == QColor("blue")
+
+    reordered = d.draft()
+    for urls, actions in (
+        ([QUrl("https://example.invalid/image.png")], Qt.DropAction.CopyAction),
+        ([QUrl.fromLocalFile(str(still))] * 4, Qt.DropAction.CopyAction),
+        ([QUrl.fromLocalFile(str(still))], Qt.DropAction.MoveAction),
+    ):
+        enter, _ = external_drop(d.slots[2], urls, actions)
+        assert not enter.isAccepted() and d.draft() == reordered
+    enter, drop = external_drop(d.slots[2], [QUrl.fromLocalFile(str(still))])
+    assert enter.isAccepted() and drop.isAccepted()
+    wait_until(lambda: d.job is None)
+    assert d.draft() == reordered and "重複" in d.status.text()
+    assert (still.read_bytes(), blue.read_bytes()) == original
+
+
+def test_generation_default_videos_cancel_no_mutation(manga, still, monkeypatch, tmp_path):
+    from fmx import export_path
+
+    d = manga
+    d.silent.setChecked(True)
+    add_image(d, monkeypatch, still)
+    d.confirmed.setChecked(True)
+    videos = tmp_path / "Videos"
+    videos.mkdir()
+    monkeypatch.setattr(export_path, "initial_folder", lambda: videos)
+    calls = []
+    monkeypatch.setattr(
+        QFileDialog,
+        "getExistingDirectory",
+        lambda _owner, _title, initial, **kw: calls.append(initial) or "",
+    )
+    before = d.draft()
+    click(d, "generateManga", wait=False)
+    assert calls == [str(videos)] and d.draft() == before and d.job is None
+    assert not list(videos.iterdir())
+
+
+def test_preview_cancel_keeps_reviewed_image_and_permission(manga, still, monkeypatch):
+    from fmx import manga_dialog
+
+    d = manga
+    add_image(d, monkeypatch, still)
+    d.confirmed.setChecked(True)
+    before = d.draft()
+    entered, release = Event(), Event()
+    selected = still.with_name("selected.png")
+    image = QImage(64, 80, QImage.Format.Format_RGB32)
+    image.fill(QColor("blue"))
+    assert image.save(str(selected))
+    real = manga_dialog.previews
+
+    def held(paths, engine, report):
+        result = real(paths, engine, report)
+        entered.set()
+        assert release.wait(5)
+        # Even a worker that finished decoding before cancellation must not commit.
+        return result
+
+    monkeypatch.setattr(manga_dialog, "previews", held)
+    choose(monkeypatch, "getOpenFileName", selected)
+    try:
+        QTest.mouseDClick(d.slots[0], Qt.MouseButton.LeftButton)
+        wait_until(entered.is_set)
+        assert not d.form.isEnabled() and not d.generate.isEnabled()
+        click(d, "cancelManga", wait=False)
+    finally:
+        release.set()
+    wait_until(lambda: d.job is None)
+    assert d.draft() == before and "中止" in d.status.text()
+    assert selected.is_file()
+
+
+def test_remove_reviewed_slot_preserves_files_and_script(manga, still, monkeypatch):
+    d = manga
+    add_image(d, monkeypatch, still)
+    second = still.with_name("blue.png")
+    image = QImage(90, 160, QImage.Format.Format_RGB32)
+    image.fill(QColor("blue"))
+    assert image.save(str(second))
+    add_image(d, monkeypatch, second, append=True)
+    originals = {p: p.read_bytes() for p in (still, second)}
+    d.confirmed.setChecked(True)
+    before = d.draft()
+
+    # Remove by keyboard; retain remaining reviewed tuple and all script text.
+    QTest.keyClick(d.slots[0], Qt.Key.Key_Delete)
+    assert d.images == (str(second),) and d.digests == (before.digests[1],)
+    assert d.draft().lines == before.lines and not d.confirmed.isChecked()
+    assert all(shot.pixmap().toImage().pixelColor(0, 0) == QColor("blue") for shot in d.shots)
+    assert d.slots[1].text() == "＋"
+    assert originals == {p: p.read_bytes() for p in originals}
+
+    # Last removal clears preview/state without closing the template.
+    d.confirmed.setChecked(True)
+    QTest.keyClick(d.slots[0], Qt.Key.Key_Delete)
+    assert not d.images and not d.digests and not d.confirmed.isChecked()
+    assert d.draft().lines == before.lines and not d.generate.isEnabled()
+    assert all(shot.text() == "＋" for shot in d.shots)
+    assert originals == {p: p.read_bytes() for p in originals}
+
+
+def test_remove_context_cancel_then_confirm(manga, still, monkeypatch):
+    d = manga
+    add_image(d, monkeypatch, still)
+    d.confirmed.setChecked(True)
+    before = d.draft()
+
+    def menu(action):
+        def select():
+            popup = QApplication.activePopupWidget()
+            assert (
+                isinstance(popup, QMenu) and popup.actions()[0].text() == "一覧から外す（元ファイルは残す）"
+            )
+            if action == "cancel":
+                QTest.keyClick(popup, Qt.Key.Key_Escape)
+            else:
+                popup.setActiveAction(popup.actions()[0])
+                QTest.keyClick(popup, Qt.Key.Key_Return)
+
+        QTimer.singleShot(0, select)
+        slot = d.slots[0]
+        pos = slot.rect().center()
+        event = QContextMenuEvent(QContextMenuEvent.Reason.Mouse, pos, slot.mapToGlobal(pos))
+        QApplication.sendEvent(slot, event)
+
+    menu("cancel")
+    assert d.draft() == before
+    menu("remove")
+    assert not d.images and not d.confirmed.isChecked() and still.is_file()
+    assert d.draft().lines == before.lines

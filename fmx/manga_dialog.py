@@ -1,15 +1,18 @@
 """Manual, local manga template. Only the selected narration goes to VOICEVOX."""
 
-from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QImageReader, QPixmap
+from PySide6.QtCore import QMimeData, QSize, Qt
+from PySide6.QtGui import QDrag, QImageReader, QPixmap
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QDialog,
     QFileDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
+    QLabel,
     QLineEdit,
+    QMenu,
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
@@ -17,7 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import auto_layout, storage, voice_art, voice_start, voicevox
+from . import auto_layout, export_path, storage, voice_art, voice_start, voicevox
 from .controls import button, combo, label, row, spin
 from .manga import DEFAULT_LINES, FPS, Draft, ImageChanged, build, image_digest, scene_lengths
 from .model import check_public_url, require
@@ -27,6 +30,8 @@ SCENES = ("冒頭", "作品紹介", "あらすじ", "見どころ", "締め")
 FETCH = "話者を取得"
 PREVIEW = "画像を確認"
 GENERATE = "プロジェクトを生成"
+IMAGE_FILTER = "画像 (*.png *.jpg *.jpeg *.webp *.bmp)"
+SLOT_MIME = "application/x-framatrix-manga-slot"
 
 
 def previews(paths, engine, report):
@@ -39,6 +44,7 @@ def previews(paths, engine, report):
         fmt = FORMATS.get(path.suffix.lower())
         require(fmt and path.is_file(), f"{i}枚目は使用できません。ローカルの画像を選択してください。")
         digest = image_digest(path)
+        require(not any(digest == entry[2] for entry in result), "同じ内容の画像は重複登録できません。")
         reader = QImageReader(str(path), fmt)
         reader.setAutoDetectImageFormat(False)
         reader.setAutoTransform(True)
@@ -81,6 +87,108 @@ def panel():
     return frame, layout
 
 
+class ImageStrip(QWidget):
+    """Drop zone for local images; internal drags identify their actual source widget."""
+
+    def __init__(self, dialog):
+        super().__init__()
+        self.dialog = dialog
+        self.setAcceptDrops(True)
+
+    def dragEnterEvent(self, event):
+        self.dialog.image_drop(event, None)
+
+    dragMoveEvent = dragEnterEvent
+
+    def dropEvent(self, event):
+        self.dialog.image_drop(event, None, dropped=True)
+
+
+class ImageSlot(QLabel):
+    def __init__(self, dialog, index):
+        super().__init__("＋")
+        self.dialog, self.index = dialog, index
+        self.press = None
+        self.setObjectName(f"mangaImageSlot{index + 1}")
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setFixedSize(45, 80)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setAcceptDrops(True)
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.press = None
+            self.dialog.choose_slot(self.index)
+            event.accept()
+        else:
+            super().mouseDoubleClickEvent(event)
+
+    def contextMenuEvent(self, event):
+        if self.index >= len(self.dialog.images) or self.dialog.job:
+            return
+        menu = QMenu(self)
+        remove = menu.addAction("一覧から外す（元ファイルは残す）")
+        if menu.exec(event.globalPos()) is remove:
+            self.dialog.remove_image(self.index)
+        event.accept()
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Delete:
+            if not event.isAutoRepeat():
+                self.dialog.remove_image(self.index)
+            event.accept()
+        elif event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+            if not event.isAutoRepeat():
+                self.dialog.choose_slot(self.index)
+            event.accept()
+        else:
+            super().keyPressEvent(event)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.press = event.position().toPoint()
+            self.setFocus()
+            event.accept()
+        else:
+            super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        self.press = None
+        if event.button() == Qt.MouseButton.LeftButton:
+            event.accept()
+        else:
+            super().mouseReleaseEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if (
+            self.press is not None
+            and event.buttons() & Qt.MouseButton.LeftButton
+            and self.index < len(self.dialog.images)
+            and not self.dialog.job
+            and (event.position().toPoint() - self.press).manhattanLength()
+            >= QApplication.startDragDistance()
+        ):
+            self.press = None
+            mime = QMimeData()
+            mime.setData(SLOT_MIME, b"slot")
+            drag = QDrag(self)
+            drag.setMimeData(mime)
+            if not self.pixmap().isNull():
+                drag.setPixmap(self.pixmap())
+            drag.exec(Qt.DropAction.MoveAction)
+        else:
+            super().mouseMoveEvent(event)
+
+    def dragEnterEvent(self, event):
+        self.dialog.image_drop(event, self.index)
+
+    dragMoveEvent = dragEnterEvent
+
+    def dropEvent(self, event):
+        self.dialog.image_drop(event, self.index, dropped=True)
+
+
 class MangaDialog(QDialog):
     def __init__(self, editor, worker):
         super().__init__(editor)
@@ -95,6 +203,10 @@ class MangaDialog(QDialog):
             QLabel#duration { color:#80e4cc; font-size:13px; font-weight:bold; }
             QLabel#scene { color:#e6edf3; font-size:12px; font-weight:bold; }
             QLabel#thumb { color:#77899f; background:#10151e; border-radius:4px; }
+            QLabel[objectName^="mangaImageSlot"] {
+                color:#9eced0; background:#10151e; border:1px solid #55677b; border-radius:4px;
+            }
+            QLabel[objectName^="mangaImageSlot"]:focus { border:2px solid #64deca; }
             QPlainTextEdit { padding:2px 7px; }
             QLineEdit:focus, QPlainTextEdit:focus { border-color:#64deca; }
             QPushButton#generateManga:enabled {
@@ -232,12 +344,19 @@ class MangaDialog(QDialog):
 
     def settings_panel(self):
         frame, layout = panel()
-        self.pick = button("画像を選択", "mangaImages", self.choose_images)
-        self.add = button("＋ 追加", "mangaAdd", lambda: self.choose_images(True))
-        layout.addWidget(row(label("画像   1〜5枚", "panelTitle"), None, self.add, self.pick))
+        layout.addWidget(row(label("画像   1〜5枚", "panelTitle"), None))
+        hint = label(
+            "空き枠：ダブルクリックで追加 ／ 画像：ダブルクリックで差替\n"
+            "ドロップで追加・ドラッグで並替 ／ 右クリック・Deleteで一覧から外す",
+            "hint",
+        )
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
         self.slots = []
         self.swaps = []
-        strip = QHBoxLayout()
+        self.image_strip = ImageStrip(self)
+        strip = QHBoxLayout(self.image_strip)
+        strip.setContentsMargins(0, 0, 0, 0)
         strip.setSpacing(4)
         for i in range(5):
             if i:
@@ -251,12 +370,10 @@ class MangaDialog(QDialog):
                 swap.setStyleSheet("padding:0; font-size:17px;")
                 self.swaps.append(swap)
                 strip.addWidget(swap)
-            slot = label(f"0{i + 1}", "thumb")
-            slot.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            slot.setFixedSize(45, 80)
+            slot = ImageSlot(self, i)
             strip.addWidget(slot)
             self.slots.append(slot)
-        layout.addLayout(strip)
+        layout.addWidget(self.image_strip)
         self.confirmed = QCheckBox("画像の利用・加工許諾を確認した")
         self.confirmed.setObjectName("mangaConfirmed")
         self.cover = QCheckBox("画面に合わせて切り抜く")
@@ -314,10 +431,14 @@ class MangaDialog(QDialog):
         )
 
     def set_previews(self, entries):
+        previous = (self.images, self.digests)
         self.images = tuple(path for path, _, _ in entries)
         self.thumbnails = [image for _, image, _ in entries]
         self.digests = tuple(digest for _, _, digest in entries)
-        self.update_previews()
+        if previous != (self.images, self.digests):
+            self.update_previews()
+        else:
+            self.paint_previews()
 
     def swap_images(self, right):
         if self.job or not 0 < right < len(self.images):
@@ -325,6 +446,22 @@ class MangaDialog(QDialog):
         # Only the order changes. Keep the exact reviewed bytes with their paths.
         entries = list(zip(self.images, self.thumbnails, self.digests, strict=True))
         entries[right - 1], entries[right] = entries[right], entries[right - 1]
+        self.images, self.thumbnails, self.digests = zip(*entries, strict=True)
+        self.paint_previews()
+
+    def remove_image(self, index):
+        if self.job or not 0 <= index < len(self.images):
+            return
+        entries = list(zip(self.images, self.thumbnails, self.digests, strict=True))
+        entries.pop(index)
+        self.set_previews(entries)
+        self.slots[min(index, len(entries))].setFocus()
+
+    def move_image(self, source, target):
+        if self.job or not (0 <= source < len(self.images) and 0 <= target < len(self.images)):
+            return
+        entries = list(zip(self.images, self.thumbnails, self.digests, strict=True))
+        entries.insert(target, entries.pop(source))
         self.images, self.thumbnails, self.digests = zip(*entries, strict=True)
         self.paint_previews()
 
@@ -338,8 +475,16 @@ class MangaDialog(QDialog):
             swap.setEnabled(i < len(self.images))
         for i, slot in enumerate(self.slots):
             if i >= len(self.thumbnails):
-                slot.setText(f"0{i + 1}")
+                slot.setText("＋")
+                slot.setAccessibleName(f"空き枠 {i + 1} 画像を追加")
+                slot.setAccessibleDescription("Enter または Space で画像を追加します。")
+                slot.setToolTip("ダブルクリック / Enter / Space で画像を追加")
                 continue
+            slot.setAccessibleName(f"画像 {i + 1} を差し替える")
+            slot.setAccessibleDescription(
+                "Enter または Space で差替。画像の間の入替ボタンでも並べ替えできます。"
+            )
+            slot.setToolTip("ダブルクリック / Enter / Space で差替、ドラッグで並べ替え")
             image = self.thumbnails[i]
             if self.cover.isChecked():
                 w, h = image.width(), image.height()
@@ -416,8 +561,6 @@ class MangaDialog(QDialog):
             duration.setText(f"{lengths[i] / FPS:.1f} 秒" if valid else "— 秒")
             duration.setToolTip(f"{lengths[i]} フレーム（{FPS} fps）" if valid else "各場面 1〜100文字")
         self.form.setEnabled(self.job is None)
-        self.pick.setText("選び直す" if self.images else "画像を選択")
-        self.add.setEnabled(0 < len(self.images) < 5)
         self.confirmed.setEnabled(bool(self.images))
         self.load.setEnabled(not self.silent.isChecked())
         self.styles.setEnabled(self.load.isEnabled() and bool(self.styles.count()))
@@ -439,18 +582,68 @@ class MangaDialog(QDialog):
         self.job.finished.connect(self.worker_done)
         self.job.start()
 
-    def choose_images(self, append=False):
-        paths, _ = QFileDialog.getOpenFileNames(
-            self,
-            "利用が許可された画像を選択",
-            "",
-            "画像 (*.png *.jpg *.jpeg *.webp *.bmp)",
-            options=QFileDialog.Option.DontResolveSymlinks,
-        )
-        if paths:
-            self.confirmed.setChecked(False)
-            selected = (self.images if append else ()) + tuple(paths)
-            self.run(PREVIEW, lambda stop, report: previews(selected, self.engine, report))
+    def choose_slot(self, index):
+        if self.job:
+            return
+        if index < len(self.images):
+            path, _ = QFileDialog.getOpenFileName(
+                self,
+                f"画像 {index + 1} を差し替える",
+                "",
+                IMAGE_FILTER,
+                options=QFileDialog.Option.DontResolveSymlinks,
+            )
+            if path:
+                selected = list(self.images)
+                selected[index] = path
+                self.load_images(selected)
+        else:
+            paths, _ = QFileDialog.getOpenFileNames(
+                self,
+                "利用が許可された画像を追加",
+                "",
+                IMAGE_FILTER,
+                options=QFileDialog.Option.DontResolveSymlinks,
+            )
+            if paths:
+                self.load_images((*self.images, *paths))
+
+    def load_images(self, selected):
+        if self.job:
+            return
+        if not 1 <= len(selected) <= 5:
+            self.status.setText("画像は合計1〜5枚で選択してください。")
+            return
+        # Commit paths, digests, previews and permissions only on successful decoding.
+        self.run(PREVIEW, lambda stop, report: previews(selected, self.engine, report))
+
+    def image_drop(self, event, index, *, dropped=False):
+        event.ignore()
+        if self.job:
+            return
+        source = event.source()
+        if event.mimeData().hasFormat(SLOT_MIME):
+            if source not in self.slots or source.index >= len(self.images):
+                return
+            target = min(index if index is not None else len(self.images) - 1, len(self.images) - 1)
+            event.setDropAction(Qt.DropAction.MoveAction)
+            event.accept()
+            if dropped:
+                self.move_image(source.index, target)
+            return
+        if not event.mimeData().hasUrls() or not event.possibleActions() & Qt.DropAction.CopyAction:
+            return
+        urls = event.mimeData().urls()
+        paths = tuple(url.toLocalFile() for url in urls if url.isLocalFile() and not url.host())
+        if len(paths) != len(urls) or not paths or len(self.images) + len(paths) > 5:
+            self.status.setText("ローカル画像を合計1〜5枚まで追加できます。")
+            return
+        # A drop never authorizes moving or deleting Explorer files. Full path, byte
+        # and format checks happen in previews; no partial update on failure.
+        event.setDropAction(Qt.DropAction.CopyAction)
+        event.accept()
+        if dropped:
+            self.load_images((*self.images, *paths))
 
     def selection_changed(self):
         self.update_controls()
@@ -476,11 +669,17 @@ class MangaDialog(QDialog):
 
     def create(self):
         draft = self.draft()
-        if self.issue(draft):
+        if self.job or self.issue(draft):
+            return
+        try:
+            initial = export_path.initial_folder()
+        except (OSError, ValueError) as error:
+            self.status.setText(str(error))
             return
         folder = QFileDialog.getExistingDirectory(
             self,
             "新しいプロジェクトフォルダーを作成する場所",
+            str(initial),
             options=QFileDialog.Option.ShowDirsOnly | QFileDialog.Option.DontResolveSymlinks,
         )
         if folder:
@@ -504,7 +703,11 @@ class MangaDialog(QDialog):
                 else "処理できませんでした。画像と保存先、空き容量を確認してください。"
             )
         elif job.kind == PREVIEW:
-            self.set_previews(job.result)
+            if self.engine.stopped.is_set():
+                self.update_controls()
+                self.status.setText("画像の確認を中止しました。")
+            else:
+                self.set_previews(job.result)
         elif job.kind == FETCH:
             self.choices = job.result
             self.attempted.update(c.key for c in self.choices if c.prefetched)

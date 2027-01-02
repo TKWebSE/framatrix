@@ -565,7 +565,7 @@ class MainWindow(QMainWindow):
             except (ValueError, OSError) as e:
                 self.warn(e)
 
-    def destination(self, title, pattern, ext):
+    def destination(self, title, pattern, ext, *, exclusive=False):
         initial = ""
         options = QFileDialog.Option.DontConfirmOverwrite
         if ext == ".mp4":
@@ -582,6 +582,9 @@ class MainWindow(QMainWindow):
         require(path.suffix.lower() == ext, ext + " を指定してください")
         exists = False
         if path.exists():
+            require(
+                not exclusive, "救出保存では既存ファイルを上書きできません。新しい名前を指定してください。"
+            )
             exists = storage.project_revision(path) if ext == ".fmx" else path.stat()
         if exists and not self.ask(f"既存ファイルを置き換えますか？\n{path}"):
             return None
@@ -589,21 +592,40 @@ class MainWindow(QMainWindow):
 
     def save(self, as_new=False):
         try:
-            area = self.managed()
+            area = self.managed_area
+            recovery = False
+            if area is not None:
+                try:
+                    area.check()
+                except ValueError:
+                    if not as_new:
+                        raise
+                    recovery = True
             result = (
                 (self.path, self.file_revision)
                 if self.path and not as_new
-                else self.destination("プロジェクトを保存", PROJECT, ".fmx")
+                else (
+                    self.destination(
+                        "管理元への保存不可：新規ファイルへ救出保存", PROJECT, ".fmx", exclusive=True
+                    )
+                    if recovery
+                    else self.destination("プロジェクトを保存", PROJECT, ".fmx")
+                )
             )
             if result:
                 path, overwrite = result
                 same = self.path is not None and Path(path) == Path(self.path)
 
-                def guard():
-                    if area is not None:
-                        area.check()
-                    if not same:
-                        project_folder.standalone_target(path)
+                if recovery:
+                    require(not same and not overwrite, "救出保存では別の新規ファイルを指定してください。")
+                    guard = project_folder.recovery_guard(area, path)
+                else:
+
+                    def guard():
+                        if area is not None:
+                            area.check()
+                        if not same:
+                            project_folder.standalone_target(path)
 
                 # Save As is an explicit standalone edit, not a migration or an
                 # invitation to adopt a marker from a different project.
@@ -613,7 +635,12 @@ class MainWindow(QMainWindow):
                 self.managed_area = area if same else None
                 self.file_revision = revision
                 self.update_title()
-                self.message(f"保存しました   {path}")
+                if recovery:
+                    self.message(
+                        "別の場所に編集内容を救出保存しました。移動した素材は再リンクしてください。"
+                    )
+                else:
+                    self.message(f"保存しました   {path}")
         except (ValueError, OSError) as e:
             self.warn(e)
 

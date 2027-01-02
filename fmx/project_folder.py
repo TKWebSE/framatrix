@@ -210,6 +210,30 @@ def standalone_target(path):
     raise ValueError("別の管理プロジェクトには上書きできません。別の名前またはフォルダを選んでください。")
 
 
+def recovery_guard(area, path):
+    """Pin an explicitly chosen new standalone destination outside management."""
+    path = storage.local(path)
+    owner = _directory(path.parent)
+    message = "元の管理フォルダの外にある、新規の保存先を選んでください。"
+
+    def check():
+        destination = storage.local(path)
+        require(destination != area.root and area.root not in destination.parents, message)
+        require(os.path.samestat(owner, _directory(destination.parent)), "保存先フォルダが変更されました。")
+        for parent in destination.parents:
+            info = _directory(parent)
+            require(not os.path.samestat(area.owner, info), message)
+            try:
+                storage.local(parent / MARKER).lstat()
+            except FileNotFoundError:
+                continue
+            raise ValueError("別の管理プロジェクトには保存できません。管理外のフォルダを選んでください。")
+        require(os.path.samestat(owner, _directory(destination.parent)), "保存先フォルダが変更されました。")
+
+    check()
+    return check
+
+
 def copy_asset(area, project, asset, stop):
     """Copy a confirmed import into the area; the source is never modified."""
     from . import media

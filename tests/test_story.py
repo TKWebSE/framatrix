@@ -104,8 +104,8 @@ def test_script_roundtrip_background_recheck_and_prompt_has_no_paths(example, tm
     assert reread == replace(
         draft, scenes=(replace(draft.scenes[0], background_confirmed=False), draft.scenes[1])
     )
-    with pytest.raises(ValueError, match="背景"):
-        story.check_draft(reread, profiles, ready=True)
+    # An unconfirmed background no longer blocks generation (#138); it stays recorded as unconfirmed.
+    story.check_draft(reread, profiles, ready=True)
     prompt = story.prompt_text(draft.title, draft.theme, profiles)
     assert all(p.id in prompt and p.persona in prompt for p in profiles)
     assert all(ref.path not in prompt and ref.digest not in prompt for p in profiles for ref in p.images)
@@ -114,15 +114,7 @@ def test_script_roundtrip_background_recheck_and_prompt_has_no_paths(example, tm
 def test_scene_generation_fixed_assets_and_separate_tracks(example, tmp_path):
     profiles, draft = example
     originals = {ref.path: storage.image_digest(ref.path) for p in profiles for ref in p.images}
-    before = set(tmp_path.iterdir())
-    with pytest.raises(ValueError, match="確認"):
-        story.build(
-            draft, profiles, tmp_path, voicevox.Engine(), lambda _: None, confirmed=False, silent=True
-        )
-    assert set(tmp_path.iterdir()) == before
-    project, path = story.build(
-        draft, profiles, tmp_path, voicevox.Engine(), lambda _: None, confirmed=True, silent=True
-    )
+    project, path = story.build(draft, profiles, tmp_path, voicevox.Engine(), lambda _: None, silent=True)
     assert storage.load(path) == project and project.promotion is None
     assert (project.width, project.height, project.duration) == (1080, 1920, 150)
     tracks = {t.name: t for t in project.tracks}
@@ -152,16 +144,12 @@ def test_missing_or_swapped_images_refused_before_output(example, tmp_path):
     src.write_bytes(Path(b.images[0].path).read_bytes())
     before = set(tmp_path.iterdir())
     with pytest.raises(ValueError, match="変更"):
-        story.build(
-            draft, profiles, tmp_path, voicevox.Engine(), lambda _: None, confirmed=True, silent=True
-        )
+        story.build(draft, profiles, tmp_path, voicevox.Engine(), lambda _: None, silent=True)
     assert set(tmp_path.iterdir()) == before
     src.write_bytes(original)
     src.unlink()
     with pytest.raises((OSError, ValueError)):
-        story.build(
-            draft, profiles, tmp_path, voicevox.Engine(), lambda _: None, confirmed=True, silent=True
-        )
+        story.build(draft, profiles, tmp_path, voicevox.Engine(), lambda _: None, silent=True)
     assert not list(tmp_path.glob("FMX-story-*"))
 
 
@@ -181,7 +169,7 @@ def test_synthesis_metadata_and_per_speaker_audio(example, tmp_path, monkeypatch
     e = Engine()
     verified = []
     monkeypatch.setattr(voice_start, "verify", lambda engine: verified.append(engine))
-    project, path = story.build(draft, profiles, tmp_path, e, lambda _: None, confirmed=True, silent=False)
+    project, path = story.build(draft, profiles, tmp_path, e, lambda _: None, silent=False)
     assert e.requests == [("こんにちは。", 13), ("行こう。", 42)] and len(verified) >= 2
     audio = [a for a in project.assets if a.kind == "audio"]
     assert len(audio) == 2 and all(not a.credit.confirmed for a in audio)
@@ -195,7 +183,6 @@ def test_synthesis_metadata_and_per_speaker_audio(example, tmp_path, monkeypatch
             tmp_path,
             e,
             lambda _: None,
-            confirmed=True,
             silent=False,
         )
 
@@ -206,7 +193,7 @@ def test_cancel_output_cleans_only_own_files(example, tmp_path, monkeypatch):
     e = voicevox.Engine()
     monkeypatch.setattr(story.os, "fsync", lambda _: e.cancel())
     with pytest.raises(voicevox.VoiceError):
-        story.build(draft, profiles, tmp_path, e, lambda _: None, confirmed=True, silent=True)
+        story.build(draft, profiles, tmp_path, e, lambda _: None, silent=True)
     assert set(tmp_path.iterdir()) == before
 
 
@@ -258,7 +245,7 @@ def test_replaced_output_directory_is_never_cleaned(example, tmp_path, replace_p
             super().checkpoint()
 
     with pytest.raises(voicevox.VoiceError):
-        story.build(draft, profiles, parent, Swap(), lambda _: None, confirmed=True, silent=True)
+        story.build(draft, profiles, parent, Swap(), lambda _: None, silent=True)
     assert len(replacement) == 1 and replacement[0].is_dir()
     assert not list(replacement[0].iterdir())
     original = moved / replacement[0].name if replace_parent else moved

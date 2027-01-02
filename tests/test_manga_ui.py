@@ -51,7 +51,8 @@ def manga(window, engine):
     try:
         d.title.setText(TITLE)
         d.genre.setText(GENRE)
-        assert TITLE in d.lines[1].toPlainText() and GENRE in d.lines[1].toPlainText()
+        # The work name follows into the script, the optional genre never does (#140).
+        assert TITLE in d.lines[1].toPlainText() and GENRE not in d.lines[1].toPlainText()
         for field, text in zip(d.lines, LINES, strict=True):
             field.setPlainText(text)
         yield d
@@ -110,10 +111,9 @@ def test_narrated_scenes_credits_and_reopen(window, manga, engine, output, still
     image.fill(QColor("blue"))
     assert image.save(str(second))
     originals = {p: p.read_bytes() for p in (still, second)}
-    d.confirmed.setChecked(True)
     add_image(d, monkeypatch, second, append=True)
-    assert not d.confirmed.isChecked()
-    d.confirmed.setChecked(True)
+    # A referral link is a rewarded introduction, so the advert label is forced on (#136).
+    assert d.advert.isChecked() and not d.advert.isEnabled()
     assert d.generate.isEnabled()  # Automatic catalog is already ready without a click.
     load_voice(d, engine)
     description = generate(window, d)
@@ -143,7 +143,8 @@ def test_narrated_scenes_credits_and_reopen(window, manga, engine, output, still
     assert len(audio) == len(shots) == 5
     assert len({c.asset for c in shots}) == 2
     assert all(c.cover and len(c.keys) >= 2 for c in shots)
-    assert all(p.assets[c.asset].credit.confirmed for c in shots)
+    # Adding images no longer asks for a checkbox, so they stay unconfirmed until export (#138).
+    assert not any(p.assets[c.asset].credit.confirmed for c in shots)
     assert shots[0].start == 0 and shots[-1].end == 1800
     assert all(a.end == b.start for a, b in pairwise(shots))
     for text, voice, shot in zip(LINES, audio, shots, strict=True):
@@ -191,30 +192,33 @@ def test_narrated_scenes_credits_and_reopen(window, manga, engine, output, still
     assert sum(path == "/engine_manifest" for _, path, _, _ in engine.calls) == 6
 
 
-def test_silent_requires_images_and_permission(window, manga, engine, output, still, monkeypatch):
+def test_silent_needs_images_but_no_checkbox(window, manga, engine, output, still, monkeypatch):
     d = manga
     d.silent.setChecked(True)
     assert not d.generate.isEnabled()
+    assert not hasattr(d, "confirmed") and not hasattr(d, "edit_scene")
     add_image(d, monkeypatch, still)
-    assert not d.confirmed.isChecked() and not d.generate.isEnabled()
+    assert d.generate.isEnabled() and not d.advert.isChecked() and d.advert.isEnabled()
     assert not list(output.iterdir())
-    d.confirmed.setChecked(True)
     d.cover.setChecked(True)
-    assert not d.confirmed.isChecked() and not d.generate.isEnabled()
+    assert d.generate.isEnabled()
     d.cover.setChecked(False)
-    d.confirmed.setChecked(True)
+    d.genre.clear()  # The genre is optional (#140).
+    assert d.generate.isEnabled()
     for value in ("http://example.com/abc", "https://127.0.0.1/private"):
         d.referral.setText(value)
-        assert not d.generate.isEnabled()
+        assert not d.generate.isEnabled() and d.advert.isChecked() and not d.advert.isEnabled()
     d.referral.clear()
+    # Removing the link returns to the user's own choice (#136).
+    assert not d.advert.isChecked() and d.advert.isEnabled()
     for script in (" ", "猫" * 101):
         d.lines[0].setPlainText(script)
         assert not d.generate.isEnabled()
     d.lines[0].setPlainText("猫\n" * 20)
-    QTest.keyClick(d.edit_scene, Qt.Key.Key_End)
     description = generate(window, d)
     shots = clips(window.project, "video")
-    assert len(shots) == 5 and window.frame == shots[-1].start
+    # The generated project always opens at the start (#135).
+    assert len(shots) == 5 and window.frame == 0
     assert window.current.start == window.frame
     assert window.project.tracks[window.lane].name == "字幕"
     assert window.inspector.controls["text"].toPlainText() == window.current.text
@@ -226,7 +230,26 @@ def test_silent_requires_images_and_permission(window, manga, engine, output, st
     assert sum(c.text.count("猫") for c in captions) == 20
     assert all(not c.cover for c in clips(window.project, "video"))
     assert not list(output.rglob("*.wav")) and all(call[0] == "GET" for call in engine.calls)
-    assert "VOICEVOX" not in description and TITLE in description and "紹介URL未入力" in description
+    assert "VOICEVOX" not in description and TITLE in description
+    # Not an advert: no on-screen label and no advertising header or placeholder (#136).
+    assert "広告" not in description and "紹介URL未入力" not in description
+    assert not any("広告" in c.text for c in captions)
+
+    # #138: the one confirmation happens just before export, for every unconfirmed image at once.
+    prompts = []
+    images = [a for a in window.project.assets if a.image_digest]
+    assert images and not any(a.credit.confirmed for a in images)
+    monkeypatch.setattr(window, "ask", lambda text: prompts.append(text) or False)
+    monkeypatch.setattr(window, "destination", lambda *_: pytest.fail("asked for a destination"))
+    window.export()
+    assert len(prompts) == 1 and "未確認" in prompts[0] and still.name in prompts[0]
+    assert not any(a.credit.confirmed for a in window.project.assets if a.image_digest)
+    monkeypatch.setattr(window, "ask", lambda text: prompts.append(text) or True)
+    monkeypatch.setattr(window, "destination", lambda *_: None)
+    window.export()
+    assert all(a.credit.confirmed for a in window.project.assets if a.image_digest)
+    click(window, "undo")
+    assert not any(a.credit.confirmed for a in window.project.assets if a.image_digest)
 
 
 @pytest.mark.parametrize("during_synthesis", [False, True])
@@ -235,7 +258,6 @@ def test_image_changed_after_preview_requires_reselection(
 ):
     d = manga
     add_image(d, monkeypatch, still)
-    d.confirmed.setChecked(True)
     load_voice(d, engine)
     replacement = QImage(str(still))
     replacement.fill(QColor("blue"))
@@ -252,7 +274,7 @@ def test_image_changed_after_preview_requires_reselection(
         click(d, "generateManga", wait=False)
     wait_until(lambda: window.manga_dialog is None or d.job is None)
     assert window.manga_dialog is d and window.path is None
-    assert not d.confirmed.isChecked() and not d.generate.isEnabled() and not d.images
+    assert not d.generate.isEnabled() and not d.images
     assert not list(output.iterdir())
     if not during_synthesis:
         assert engine.calls == [
@@ -269,7 +291,6 @@ def test_refuse_to_discard_current_edit(window, engine, output, still, monkeypat
     d = window.manga_dialog
     wait_until(lambda: d.job is None)
     add_image(d, monkeypatch, still)
-    d.confirmed.setChecked(True)
     d.silent.setChecked(True)
     with monkeypatch.context() as patch:
         patch.setattr(QMessageBox, "question", lambda *_: QMessageBox.StandardButton.No)
@@ -287,7 +308,6 @@ def test_interrupted_engine_does_not_publish(window, manga, engine, output, stil
     original = still.read_bytes()
     before = deepcopy(window.project)
     add_image(d, monkeypatch, still)
-    d.confirmed.setChecked(True)
     load_voice(d, engine)
     if case == "cancel":
         engine.release.clear()
@@ -325,7 +345,6 @@ def test_another_editor_saves_during_discard_question(window, dialogs, output, s
     d = window.manga_dialog
     wait_until(lambda: d.job is None)
     add_image(d, monkeypatch, still)
-    d.confirmed.setChecked(True)
     d.silent.setChecked(True)
 
     def confirm(*_):
@@ -357,10 +376,9 @@ def test_storyboard_follows_reviewed_image_order_and_silent_timing(
     image.fill(QColor("blue"))
     assert image.save(str(second))
     add_image(d, monkeypatch, second, append=True)
-    d.confirmed.setChecked(True)
     original = d.draft()
     click(d, "mangaSwap1", wait=False)
-    assert d.draft().lines == original.lines and d.confirmed.isChecked()
+    assert d.draft().lines == original.lines
     assert d.images == original.images[::-1] and d.digests == original.digests[::-1]
     for i, shot in enumerate(d.shots):
         pix = shot.pixmap().toImage()
@@ -379,7 +397,6 @@ def test_storyboard_follows_reviewed_image_order_and_silent_timing(
 def test_manga_wrong_server_before_load_and_after_selection(manga, engine, output, still, monkeypatch):
     d = manga
     add_image(d, monkeypatch, still)
-    d.confirmed.setChecked(True)
     original = engine.manifest
     previous = d.styles.currentData()
     engine.calls.clear()
@@ -407,15 +424,12 @@ def test_manga_landscape_direction_and_crop_preview(window, manga, output, still
     assert d.direction.currentData() == "portrait"
     d.cover.setChecked(True)
     add_image(d, monkeypatch, still)
-    d.confirmed.setChecked(True)
     assert d.slots[0].pixmap().height() > d.slots[0].pixmap().width()
     d.direction.setCurrentIndex(1)
     assert d.direction.currentData() == "landscape"
-    assert not d.confirmed.isChecked()
     assert d.slots[0].pixmap().width() > d.slots[0].pixmap().height()
     d.cover.setChecked(False)
     d.silent.setChecked(True)
-    d.confirmed.setChecked(True)
     assert d.grab().save(str(output / "manga-direction-ui.png"))
     click(d, "generateManga", wait=False)
     wait_until(lambda: window.manga_dialog is None or d.job is None)
@@ -435,7 +449,6 @@ def test_slot_replace_cancel_failure_and_keyboard(manga, still, monkeypatch):
         image.fill(QColor(color))
         assert image.save(str(path))
     add_image(d, monkeypatch, blue, append=True)
-    d.confirmed.setChecked(True)
     before = d.draft()
     originals = {p: p.read_bytes() for p in (still, blue, green)}
 
@@ -465,7 +478,6 @@ def test_slot_replace_cancel_failure_and_keyboard(manga, still, monkeypatch):
     wait_until(lambda: d.job is None)
     assert d.images == (str(still), str(green))
     assert d.digests[0] == before.digests[0] and d.digests[1] != before.digests[1]
-    assert not d.confirmed.isChecked()
     assert d.shots[1].pixmap().toImage().pixelColor(0, 0) == QColor("green")
     assert originals == {p: p.read_bytes() for p in originals}
 
@@ -496,7 +508,6 @@ def test_external_drop_copy_and_internal_reorder(manga, still):
     assert enter.isAccepted() and drop.isAccepted() and drop.dropAction() == Qt.DropAction.CopyAction
     wait_until(lambda: d.job is None)
     assert d.images == (str(still), str(blue))
-    d.confirmed.setChecked(True)
     before = d.draft()
 
     # The internal drag uses an owned slot object, never a foreign MIME index.
@@ -529,7 +540,7 @@ def test_external_drop_copy_and_internal_reorder(manga, still):
     d.image_drop(actual, 1, dropped=True)
     assert actual.accepted and actual.action == Qt.DropAction.MoveAction
     assert d.images == before.images[::-1] and d.digests == before.digests[::-1]
-    assert d.draft().lines == before.lines and d.confirmed.isChecked()
+    assert d.draft().lines == before.lines
     assert d.shots[0].pixmap().toImage().pixelColor(0, 0) == QColor("blue")
 
     reordered = d.draft()
@@ -553,7 +564,6 @@ def test_generation_default_videos_cancel_no_mutation(manga, still, monkeypatch,
     d = manga
     d.silent.setChecked(True)
     add_image(d, monkeypatch, still)
-    d.confirmed.setChecked(True)
     videos = tmp_path / "Videos"
     videos.mkdir()
     monkeypatch.setattr(export_path, "initial_folder", lambda: videos)
@@ -574,7 +584,6 @@ def test_preview_cancel_keeps_reviewed_image_and_permission(manga, still, monkey
 
     d = manga
     add_image(d, monkeypatch, still)
-    d.confirmed.setChecked(True)
     before = d.draft()
     entered, release = Event(), Event()
     selected = still.with_name("selected.png")
@@ -613,21 +622,19 @@ def test_remove_reviewed_slot_preserves_files_and_script(manga, still, monkeypat
     assert image.save(str(second))
     add_image(d, monkeypatch, second, append=True)
     originals = {p: p.read_bytes() for p in (still, second)}
-    d.confirmed.setChecked(True)
     before = d.draft()
 
     # Remove by keyboard; retain remaining reviewed tuple and all script text.
     QTest.keyClick(d.slots[0], Qt.Key.Key_Delete)
     assert d.images == (str(second),) and d.digests == (before.digests[1],)
-    assert d.draft().lines == before.lines and not d.confirmed.isChecked()
+    assert d.draft().lines == before.lines
     assert all(shot.pixmap().toImage().pixelColor(0, 0) == QColor("blue") for shot in d.shots)
     assert d.slots[1].text() == "＋"
     assert originals == {p: p.read_bytes() for p in originals}
 
     # Last removal clears preview/state without closing the template.
-    d.confirmed.setChecked(True)
     QTest.keyClick(d.slots[0], Qt.Key.Key_Delete)
-    assert not d.images and not d.digests and not d.confirmed.isChecked()
+    assert not d.images and not d.digests
     assert d.draft().lines == before.lines and not d.generate.isEnabled()
     assert all(shot.text() == "＋" for shot in d.shots)
     assert originals == {p: p.read_bytes() for p in originals}
@@ -636,7 +643,6 @@ def test_remove_reviewed_slot_preserves_files_and_script(manga, still, monkeypat
 def test_remove_context_cancel_then_confirm(manga, still, monkeypatch):
     d = manga
     add_image(d, monkeypatch, still)
-    d.confirmed.setChecked(True)
     before = d.draft()
 
     def menu(action):
@@ -660,7 +666,7 @@ def test_remove_context_cancel_then_confirm(manga, still, monkeypatch):
     menu("cancel")
     assert d.draft() == before
     menu("remove")
-    assert not d.images and not d.confirmed.isChecked() and still.is_file()
+    assert not d.images and still.is_file()
     assert d.draft().lines == before.lines
 
 

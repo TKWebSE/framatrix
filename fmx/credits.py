@@ -64,16 +64,22 @@ def report(project):
     warnings = []
     if project.promotion:
         promo = project.promotion
-        url = promo.referral or "【紹介URL未入力・公開前に差し替え】"
-        header = f"【広告・アフィリエイト】\n『{promo.title}』  {promo.genre}\n詳しくはこちら\n{url}"
-        if promo.work_url and promo.work_url != promo.referral:
-            header += f"\n作品ページ  {promo.work_url}"
+        name = f"『{promo.title}』  {promo.genre}".rstrip()
+        if promo.advert:
+            url = promo.referral or "【紹介URL未入力・公開前に差し替え】"
+            header = f"【広告・アフィリエイト】\n{name}\n詳しくはこちら\n{url}"
+            if promo.work_url and promo.work_url != promo.referral:
+                header += f"\n作品ページ  {promo.work_url}"
+        else:
+            header = f"【作品情報】\n{name}"
+            if promo.work_url:
+                header += f"\n作品ページ  {promo.work_url}"
         if is_amazon(promo.referral):
             # The wording that the Amazon Associates agreement asks for, minus the name.
             header += f"\nAmazonのアソシエイトとして、{AMAZON_NAME}は適格販売により収入を得ています。"
             warnings.append("Amazon アソシエイト表記の公開者名が未入力です")
         entries[header] = None
-        if not promo.referral:
+        if promo.advert and not promo.referral:
             warnings.append("紹介 URL が未入力です")
     for title, credit in used(project):
         missing = []

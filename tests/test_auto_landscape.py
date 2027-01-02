@@ -52,7 +52,6 @@ def manga_inputs(tmp_path):
         "冒険",
         manga.DEFAULT_LINES,
         tuple(map(str, images)),
-        True,
         "",
         "",
         None,
@@ -66,6 +65,9 @@ def manga_inputs(tmp_path):
 def assert_mp4_size(project, tmp_path, name):
     # Keep actual dimensions and geometry; shorten the sample to 8 frames.
     short = deepcopy(project)
+    for asset in short.assets:
+        # Exporting asks the user to confirm unconfirmed images once (#138); do that here.
+        asset.credit = replace(asset.credit, confirmed=True)
     for track in short.tracks:
         track.clips = [c for c in track.clips if c.start < 8]
         track.clips = [trim(c, 0, c.end - 8, short.fps) if c.end > 8 else c for c in track.clips]
@@ -85,7 +87,6 @@ def test_genuine_story_preview_saved_and_mp4_same_dimensions(app, tmp_path, dire
         tmp_path,
         voicevox.Engine(),
         lambda _: None,
-        confirmed=True,
         silent=True,
         direction=direction,
     )

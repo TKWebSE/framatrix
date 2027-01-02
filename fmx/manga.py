@@ -22,7 +22,7 @@ from .model import (
 
 DEFAULT_LINES = (
     "もしも、夜空の星を手紙にして、大切な人に届けられたら。あなたは誰に、何を伝えますか。",
-    "『星を届ける夜』。ジャンルはファンタジーです。",
+    "『星を届ける夜』。夜空から降る星を届ける、配達人の物語です。",
     "舞台は、夜になると小さな星が降ってくる港町。配達人のユイは、宛先の消えた星を一つ拾います。手がかりは、遠くの灯台を描いた古い切手だけ。",
     "見どころは、旅の途中で出会う人たちの記憶が、一枚の絵のようにつながっていくところ。最初のページに描かれた灯台にも、ぜひ注目してください。",
     "この星が最後に誰のもとへ届くのか。物語の続きも気になりますね。詳しくは動画の説明欄のURLから。",
@@ -37,7 +37,6 @@ class Draft:
     genre: str
     lines: tuple[str, ...]
     images: tuple[str, ...]
-    confirmed: bool
     work_url: str
     referral: str
     style_id: int | None
@@ -45,6 +44,8 @@ class Draft:
     speed: float
     cover: bool
     digests: tuple[str, ...] = ()
+    # Only paid, rewarded or sponsored introductions carry the on-screen and description label.
+    advert: bool = False
 
 
 class ImageChanged(ValueError):
@@ -67,7 +68,6 @@ def _verify_images(draft):
 
 
 def _images(draft, engine):
-    require(draft.confirmed is True, "画像の利用条件を確認してください。")
     require(1 <= len(draft.images) <= 5, "使用できる画像を1〜5枚選んでください。")
     _verify_images(draft)
     result = []
@@ -84,7 +84,9 @@ def _images(draft, engine):
         require(asset.kind == "image", "静止画を指定してください。")
         # Decode one frame with the same file-only input restrictions as export.
         media.run("ffmpeg", ["-xerror", *media.input_args(path), "-frames:v", "1", "-f", "null", "-"])
-        asset.credit = Credit(confirmed=True)
+        # The user chose the file, but nobody confirmed its terms here. Record it as unconfirmed;
+        # the credits dialog is where a person confirms the source and the conditions.
+        asset.credit = Credit()
         asset.image_digest = digest
         result.append(asset)
     return result
@@ -152,16 +154,17 @@ def _compose(draft, project, root, audio):
     )
     project.tracks = [titles, subtitles, pictures, voices, Track("bgm", "BGM")]
     landscape = project.width > project.height
-    titles.clips.append(
-        Clip(
-            text="PR  /  広告",
-            length=TOTAL,
-            y=-468 if landscape else -794,
-            x=-765 if landscape else -333,
-            size=32 if landscape else 37,
-            color="#ffdf84",
+    if project.promotion.advert:
+        titles.clips.append(
+            Clip(
+                text="PR  /  広告",
+                length=TOTAL,
+                y=-468 if landscape else -794,
+                x=-765 if landscape else -333,
+                size=32 if landscape else 37,
+                color="#ffdf84",
+            )
         )
-    )
     frames = [(len(data) - 44) * FPS // (voicevox.RATE * 2) for data in audio] or [0] * 5
     lengths = scene_lengths(draft.lines, frames)
     image_count = len(project.assets)
@@ -216,7 +219,8 @@ def build(draft, folder, engine, report, *, direction=auto_layout.PORTRAIT):
     width, height = auto_layout.dimensions(direction)
     parent = storage.local(folder)
     require(parent.is_dir(), "ローカルの保存先フォルダを選んでください。")
-    promotion = Promotion(draft.title, draft.genre, draft.work_url, draft.referral)
+    require(type(draft.advert) is bool)
+    promotion = Promotion(draft.title, draft.genre, draft.work_url, draft.referral, draft.advert)
     validate_promotion(promotion)
     require(
         len(draft.lines) == 5

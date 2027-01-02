@@ -171,11 +171,10 @@ class ProfileEditor(QDialog):
                 button("表情を外す", "characterRemoveVariant", self.remove),
             )
         )
-        self.confirmed = checkbox(
-            "画像の利用・加工条件を確認した", "characterRights", bool(profile and profile.confirmed)
-        )
+        # An earlier confirmation stays recorded only while the images and the credit text
+        # stay the same. Adding an image never asks for a checkbox; it records "unconfirmed".
+        self.rights = bool(profile and profile.confirmed)
         self.notice.textChanged.connect(self.notice_changed)
-        layout.addWidget(self.confirmed)
         layout.addWidget(hint("画像はコピーせず、元のローカルパスとSHA-256を記録。標準＋3表情まで。"))
         self.status = hint("")
         layout.addWidget(self.status)
@@ -185,7 +184,7 @@ class ProfileEditor(QDialog):
     def notice_changed(self):
         text = self.notice.toPlainText()
         if text != self.notice_value:
-            self.confirmed.setChecked(False)
+            self.rights = False
             self.notice_value = text
 
     def refresh(self):
@@ -207,7 +206,7 @@ class ProfileEditor(QDialog):
                 self.images.append(ref)
             else:
                 self.images[index] = ref
-            self.confirmed.setChecked(False)
+            self.rights = False
             self.thumb.setPixmap(QPixmap.fromImage(image).scaledToHeight(96))
             self.refresh()
         except ERRORS as error:
@@ -225,7 +224,7 @@ class ProfileEditor(QDialog):
             self.thumb.setPixmap(QPixmap.fromImage(image).scaledToHeight(96))
             self.status.setText("登録時の画像と一致しました。")
         except ERRORS as error:
-            self.confirmed.setChecked(False)
+            self.rights = False
             self.status.setText(error_text(error))
 
     def remove(self):
@@ -234,7 +233,7 @@ class ProfileEditor(QDialog):
             self.status.setText("標準画像は削除できません。選び直してください。")
             return
         self.images.pop(i)
-        self.confirmed.setChecked(False)
+        self.rights = False
         self.thumb.setText("プレビュー")
         self.refresh()
 
@@ -244,7 +243,7 @@ class ProfileEditor(QDialog):
             self.name.text().strip(),
             self.persona.toPlainText().strip(),
             tuple(self.images),
-            self.confirmed.isChecked(),
+            self.rights,
             self.notice.toPlainText(),
             self.voice.currentData(),
         )
@@ -285,12 +284,7 @@ class SceneEditor(QDialog):
         self.seconds.setSuffix(" 秒")
         self.line = paragraph("storyLine", current.line if current else "")
         self.bg_name = hint(self.background.path if self.background else "背景色のみ")
-        self.bg_rights = checkbox(
-            "背景画像の利用・加工条件を確認した",
-            "storyBackgroundRights",
-            bool(current and current.background_confirmed),
-        )
-        self.bg_rights.setEnabled(self.background is not None)
+        self.bg_confirmed = bool(current and current.background_confirmed)
         layout = QVBoxLayout(self)
         form = QFormLayout()
         form.addRow("話すキャラ", self.actor)
@@ -307,7 +301,6 @@ class SceneEditor(QDialog):
             )
         )
         layout.addWidget(self.bg_name)
-        layout.addWidget(self.bg_rights)
         layout.addWidget(label("セリフ（1〜100文字）"))
         layout.addWidget(self.line, 1)
         self.status = hint("")
@@ -327,16 +320,14 @@ class SceneEditor(QDialog):
             if picked:
                 self.background, _ = picked
                 self.bg_name.setText(self.background.path)
-                self.bg_rights.setEnabled(True)
-                self.bg_rights.setChecked(False)
+                self.bg_confirmed = False
         except ERRORS as error:
             self.status.setText(error_text(error))
 
     def clear_bg(self):
         self.background = None
         self.bg_name.setText("背景色のみ")
-        self.bg_rights.setChecked(False)
-        self.bg_rights.setEnabled(False)
+        self.bg_confirmed = False
 
     def save(self):
         scene = story.Scene(
@@ -346,7 +337,7 @@ class SceneEditor(QDialog):
             self.seconds.value(),
             self.companion.currentData(),
             self.background,
-            self.bg_rights.isChecked(),
+            self.bg_confirmed,
         )
         try:
             story.check_draft(story.Draft("場面", "", (scene,)), self.parent().profiles)
@@ -408,8 +399,6 @@ class StoryDialog(QDialog):
         self.title.textChanged.connect(self.update_controls)
         self.theme.textChanged.connect(self.update_controls)
         self.silent.toggled.connect(self.update_controls)
-        self.confirmed.toggled.connect(self.update_controls)
-        self.direction.currentIndexChanged.connect(lambda _: self.confirmed.setChecked(False))
         for item in self.findChildren(QPushButton):
             item.setAutoDefault(False)
         self.refresh()
@@ -486,14 +475,11 @@ class StoryDialog(QDialog):
         self.asset_paths.setMaximumHeight(100)
         layout.addWidget(label("使用予定の画像パス（生成時にSHA-256を照合）"))
         layout.addWidget(self.asset_paths)
-        self.confirmed = checkbox("表示した画像パスと利用・加工条件を確認した", "storyConfirmed")
         self.silent = checkbox("無音の下書きにする（OFFで公式VOICEVOXへ台本を送信）", "storySilent", True)
-        layout.addWidget(self.confirmed)
         layout.addWidget(self.silent)
         layout.addWidget(
             hint(
-                "使用画像は5種まで、2〜20秒/場面。音声は利用条件未確認で保存。"
-                "指定尺を超える音声は生成を中止します。外部AIへの送信や公開は行いません。"
+                "使用画像は5種まで、2〜20秒/場面。画像と音声の利用条件は生成後に「クレジット」で確認します。"
             )
         )
         return panel
@@ -533,7 +519,6 @@ class StoryDialog(QDialog):
             if scene.background:
                 paths.append(f"背景: {scene.background.path}")
         self.asset_paths.setPlainText("\n".join(dict.fromkeys(paths)))
-        self.confirmed.setChecked(False)
         self.update_controls()
 
     def show_profile(self, i):
@@ -657,7 +642,7 @@ class StoryDialog(QDialog):
                 self.theme.setText(draft.theme)
                 self.scenes = draft.scenes
                 self.refresh()
-                self.status.setText("台本を読み込みました。背景利用条件を各場面で再確認してください。")
+                self.status.setText("台本を読み込みました。")
             except ERRORS as error:
                 self.status.setText(error_text(error))
 
@@ -694,7 +679,6 @@ class StoryDialog(QDialog):
             draft = self.draft()
             silent = self.silent.isChecked()
             catalog = story.check_draft(draft, self.profiles, ready=True, silent=silent)
-            require(self.confirmed.isChecked(), "画像パスと利用条件を確認してください。")
             if not silent:
                 require(self.voice_ready, "VOICEVOX の話者を取得してから生成してください。")
                 available = set(self.voices)
@@ -765,7 +749,7 @@ class StoryDialog(QDialog):
         )
         if folder:
             draft, profiles = self.draft(), self.profiles
-            silent, confirmed = self.silent.isChecked(), self.confirmed.isChecked()
+            silent = self.silent.isChecked()
             direction = self.direction.currentData()
             self.run(
                 "物語生成",
@@ -775,7 +759,6 @@ class StoryDialog(QDialog):
                     folder,
                     self.engine,
                     report,
-                    confirmed=confirmed,
                     silent=silent,
                     direction=direction,
                 ),

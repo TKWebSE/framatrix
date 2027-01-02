@@ -732,14 +732,14 @@ class MainWindow(QMainWindow):
                 return
         if accepted:
             project, path = dialog.result_project
-            scene = dialog.edit_scene.currentIndex() if isinstance(dialog, MangaDialog) else None
             if self.close_after_dialog or not self.discard():
                 self.message(f"編集中の内容を保持しました。生成済みの作品はこちらです    {path}")
                 return
             try:
                 self.replace(project, path)
-                if scene is not None:
-                    self.select_manga_caption(scene)
+                if isinstance(dialog, MangaDialog):
+                    # Always open at the start (frame 0) with the first caption ready to edit.
+                    self.select_manga_caption(0)
                 self.message(f"生成しました。説明欄.txt とプロジェクトの保存先    {path.parent}")
             except (ValueError, OSError) as error:
                 self.warn(error)
@@ -1454,6 +1454,8 @@ class MainWindow(QMainWindow):
     def export(self):
         if not self.project.duration:
             return self.message("クリップを追加してください")
+        if not self.confirm_images():
+            return
         try:
             area = self.managed()
             result = self.destination("MP4 の書き出し", "動画 (*.mp4)", ".mp4")
@@ -1484,6 +1486,26 @@ class MainWindow(QMainWindow):
                     ),
                 ),
             )
+
+    def confirm_images(self):
+        """Ask once, just before publishing, instead of on every image the user adds."""
+        pending = render.unconfirmed_images(self.project)
+        if not pending:
+            return True
+        names = "\n".join(f"・{Path(self.project.assets[i].path).name}" for i in pending[:5])
+        more = f"\nほか {len(pending) - 5} 件" if len(pending) > 5 else ""
+        if not self.ask(
+            f"利用条件が未確認の画像が {len(pending)} 件あります。\n{names}{more}\n\n"
+            "加工と公開ができることを確認しましたか？「はい」でこれらを確認済みとして記録します。"
+        ):
+            self.message("書き出しを中止しました。素材の「クレジット」で利用条件を確認できます。")
+            return False
+
+        def confirm(p):
+            for i in pending:
+                p.assets[i].credit = replace(p.assets[i].credit, confirmed=True)
+
+        return self.edit(confirm)
 
     def busy(self, kind=""):
         active = bool(kind and kind not in BACKGROUND)

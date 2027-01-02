@@ -660,6 +660,19 @@ def _probe(path, cached):
     return asset
 
 
+def unconfirmed_images(p):
+    """Indexes of the checked images that an export would use but whose terms nobody confirmed."""
+    used = {
+        i
+        for t in p.tracks
+        if not t.muted
+        for c in t.clips
+        if c.asset is not None
+        for i in portraits.pictures(c)
+    } | _lip_assets(p, None)
+    return [i for i in sorted(used) if p.assets[i].image_digest and not p.assets[i].credit.confirmed]
+
+
 def _refresh(p, cancel, index=None, scratch=None):
     # A still frame (index given) may reuse probes. Export (index None) always probes again.
     used = {

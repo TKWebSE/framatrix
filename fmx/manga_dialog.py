@@ -1,6 +1,6 @@
 """Manual, local manga template. Only the selected narration goes to VOICEVOX."""
 
-from PySide6.QtCore import QMimeData, QSize, Qt
+from PySide6.QtCore import QMimeData, QSignalBlocker, QSize, Qt
 from PySide6.QtGui import QDrag, QImageReader, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -224,9 +224,6 @@ class MangaDialog(QDialog):
         content.setSpacing(10)
         self.template = combo(["漫画紹介（約60秒）", "物語（短編）"], "mangaTemplate")
         self.direction = auto_layout.direction_combo(combo, "mangaDirection")
-        self.edit_scene = combo([f"{i:02}  {scene}" for i, scene in enumerate(SCENES, 1)], "mangaEditScene")
-        self.edit_scene.setAccessibleName("生成後に開く場面")
-        self.edit_scene.setToolTip("選んだ場面の先頭字幕をタイムラインで開きます。全5場面が生成されます。")
         content.addWidget(
             row(
                 label("自動生成モード", "logo"),
@@ -237,7 +234,6 @@ class MangaDialog(QDialog):
                 self.direction,
             )
         )
-        content.addWidget(row(None, label("生成後に開く場面", "hint"), self.edit_scene))
         columns = QHBoxLayout()
         columns.setSpacing(10)
         columns.addWidget(self.script_panel(), 11)
@@ -256,18 +252,16 @@ class MangaDialog(QDialog):
         layout.addWidget(footer)
         for item in self.findChildren(QPushButton):
             item.setAutoDefault(False)
+        self.intro_title = self.title.text().strip()
         self.title.textChanged.connect(self.update_intro)
-        self.genre.textChanged.connect(self.update_intro)
         for edit in [*self.lines, self.work_url, self.referral]:
             edit.textChanged.connect(self.update_controls)
         self.cover.toggled.connect(self.update_previews)
         self.direction.currentIndexChanged.connect(self.update_previews)
-        self.confirmed.toggled.connect(self.update_controls)
         self.silent.toggled.connect(self.update_controls)
+        self.advert.toggled.connect(self.choose_advert)
         self.styles.currentIndexChanged.connect(self.selection_changed)
-        self.edit_scene.currentIndexChanged.connect(self.highlight_scene)
         self.template.currentIndexChanged.connect(self.switch_template)
-        self.highlight_scene(0)
         self.paint_previews()
 
     def switch_template(self, index):
@@ -291,17 +285,14 @@ class MangaDialog(QDialog):
         self.template_switch = "story"
         self.reject()
 
-    def highlight_scene(self, index):
-        for i, shot in enumerate(self.shots):
-            shot.setStyleSheet("border: 2px solid #80e4cc;" if i == index else "")
-
     def script_panel(self):
         frame, layout = panel()
         self.count = label("", "hint")
         layout.addWidget(row(label("ストーリーボード", "panelTitle"), None, self.count))
         layout.addWidget(label("初期内容は架空の作例です。各場面の台本は100文字までです。", "hint"))
         self.title = field("mangaTitle", "作品名", "星を届ける夜")
-        self.genre = field("mangaGenre", "ジャンル", "ファンタジー")
+        self.genre = field("mangaGenre", "ジャンル（任意）", "ファンタジー")
+        self.genre.setPlaceholderText("任意")
         layout.addWidget(row(label("作品名"), self.title, label("  ジャンル"), self.genre))
         self.lines = []
         self.shots = []
@@ -376,11 +367,9 @@ class MangaDialog(QDialog):
             strip.addWidget(slot)
             self.slots.append(slot)
         layout.addWidget(self.image_strip)
-        self.confirmed = QCheckBox("画像の利用・加工許諾を確認した")
-        self.confirmed.setObjectName("mangaConfirmed")
         self.cover = QCheckBox("画面に合わせて切り抜く")
         self.cover.setObjectName("mangaCover")
-        layout.addWidget(row(self.confirmed, None, self.cover))
+        layout.addWidget(row(None, self.cover))
         layout.addStretch()
         self.silent = QCheckBox("無音の下書きにする")
         self.silent.setObjectName("mangaSilent")
@@ -418,7 +407,13 @@ class MangaDialog(QDialog):
         note.setWordWrap(True)
         layout.addWidget(note)
         layout.addStretch()
-        layout.addWidget(row(label("動画の説明欄", "panelTitle"), None, label("広告表記あり", "hint")))
+        self.advert_choice = False
+        self.advert = QCheckBox("広告・PR（報酬つきの紹介）")
+        self.advert.setObjectName("mangaAdvert")
+        self.advert.setToolTip(
+            "広告・PR・アフィリエイトの紹介のときだけオンにします。動画の「PR / 広告」表示と説明欄の広告表記が付きます。"
+        )
+        layout.addWidget(row(label("動画の説明欄", "panelTitle"), None, self.advert))
         self.work_url = field("mangaURL", "作品ページ URL")
         self.referral = field("mangaReferral", "紹介 URL")
         links = QGridLayout()
@@ -427,12 +422,6 @@ class MangaDialog(QDialog):
             links.addWidget(label(name), i, 0)
             links.addWidget(edit, i, 1)
         layout.addLayout(links)
-        note = label(
-            "サイトからの自動取得は未対応です。URL は説明欄にのみ使い、空欄は入力用の目印で示します。",
-            "hint",
-        )
-        note.setWordWrap(True)
-        layout.addWidget(note)
         return frame
 
     def open(self):
@@ -441,10 +430,15 @@ class MangaDialog(QDialog):
             self.voice_opened = True
             self.fetch()
 
-    def update_intro(self):
-        self.lines[1].setPlainText(
-            f"『{self.title.text().strip()}』。ジャンルは{self.genre.text().strip()}です。"
-        )
+    def update_intro(self, title):
+        # Follow a renamed work only where the script still quotes the previous name.
+        # Never rewrite what the user typed around it, and never insert the genre.
+        old, new = f"『{self.intro_title}』", f"『{title.strip()}』"
+        self.intro_title = title.strip()
+        edit = self.lines[1]
+        text = edit.toPlainText()
+        if old != new and text.count(old) == 1:
+            edit.setPlainText(text.replace(old, new))
 
     def set_previews(self, entries):
         previous = (self.images, self.digests)
@@ -482,7 +476,6 @@ class MangaDialog(QDialog):
         self.paint_previews()
 
     def update_previews(self):
-        self.confirmed.setChecked(False)
         self.paint_previews()
 
     def paint_previews(self):
@@ -537,7 +530,7 @@ class MangaDialog(QDialog):
             genre=self.genre.text().strip(),
             lines=tuple(edit.toPlainText().strip() for edit in self.lines),
             images=self.images,
-            confirmed=self.confirmed.isChecked(),
+            advert=self.advert.isChecked(),
             work_url=self.work_url.text().strip(),
             referral=self.referral.text().strip(),
             style_id=voice[1] if voice else None,
@@ -548,8 +541,8 @@ class MangaDialog(QDialog):
         )
 
     def issue(self, draft):
-        if not 1 <= len(draft.title) <= 24 or not 1 <= len(draft.genre) <= 16:
-            return "作品名は1〜24文字、ジャンルは1〜16文字で入力してください。"
+        if not 1 <= len(draft.title) <= 24 or len(draft.genre) > 16:
+            return "作品名は1〜24文字、ジャンルは16文字以内で入力してください。"
         for i, line in enumerate(draft.lines):
             if not 1 <= len(line) <= 100:
                 return f"0{i + 1} {SCENES[i]}の文章は1〜100文字で入力してください。"
@@ -560,15 +553,24 @@ class MangaDialog(QDialog):
             return str(error)
         if not draft.images:
             return "利用が許可された画像を1〜5枚選択してください。"
-        if not draft.confirmed:
-            return "選択した画像の利用条件と加工できる範囲を確認してください。"
         if not self.silent.isChecked() and draft.style_id is None:
             if self.job and self.job.kind == FETCH:
                 return "VOICEVOX の話者・画像を取得中です。"
             return "VOICEVOX を起動して「話者を再取得」を押してください。"
         return ""
 
+    def choose_advert(self, checked):
+        if not self.referral.text().strip():
+            self.advert_choice = checked
+        self.update_controls()
+
     def update_controls(self):
+        # A referral link is a paid or rewarded introduction: show it as an advert while the link
+        # is there, and go back to the user's own choice once the link is removed.
+        forced = bool(self.referral.text().strip())
+        if self.advert.isChecked() != (forced or self.advert_choice):
+            with QSignalBlocker(self.advert):
+                self.advert.setChecked(forced or self.advert_choice)
         draft = self.draft()
         issue = self.issue(draft)
         valid = all(1 <= len(line) <= 100 for line in draft.lines)
@@ -582,7 +584,7 @@ class MangaDialog(QDialog):
         self.form.setEnabled(self.job is None or fetching)
         self.template.setEnabled(self.job is None)
         self.image_strip.setEnabled(self.job is None)
-        self.confirmed.setEnabled(self.job is None and bool(self.images))
+        self.advert.setEnabled(self.job is None and not draft.referral)
         self.cover.setEnabled(self.job is None)
         self.direction.setEnabled(self.job is None)
         self.load.setEnabled(self.job is None)

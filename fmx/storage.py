@@ -515,6 +515,9 @@ def project_bytes(project):
                 del clip["portrait"]
     if project.promotion is None:
         del record["promotion"]
+    elif record["promotion"]["advert"] is True:
+        # Labelled promotions keep the exact bytes that older builds wrote.
+        del record["promotion"]["advert"]
     # Keep files without attribution byte-compatible with the original schema.
     if project.font_credit == Credit():
         del record["font_credit"]
@@ -555,6 +558,8 @@ def _record(cls, item, **children):
             item["portrait"] = _record(Portrait, pt, motions=lambda m: _record(Motion, m))
     if type(item) is dict and cls is Project:
         promo = item.get("promotion")
+        if type(promo) is dict:
+            promo.setdefault("advert", True)
         item["promotion"] = _record(Promotion, promo) if promo is not None else None
     if type(item) is dict and cls in (Project, Asset):
         key = "font_credit" if cls is Project else "credit"

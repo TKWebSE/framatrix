@@ -8,6 +8,15 @@ Windows PCで動画を編集し、素材・音声・字幕を組み合わせて�
 
 [自動生成モードで漫画紹介の下書きを作る](docs/MANGA.md)
 
+漫画紹介・物語のどちらも「動画の向き」から縦型 9:16（1080 × 1920、初期値）と横型 16:9（1920 × 1080）を選べます。横型では画像・字幕・キャラの安全領域を見直しています。下記は合成素材のLinux Qt実画面と横型プレビューです（Windows実機・ユーザー素材未確認、無音）。
+
+![漫画紹介の横型選択画面](docs/screenshots/manga-direction-ui.png)
+
+![物語の横型選択画面（上部抜粋）](docs/screenshots/story-direction-ui.png)
+
+![物語の横型プレビュー。極端な縦長・横長の合成画像で変形・はみ出しがないことを検証](docs/screenshots/story-landscape-preview.png)
+
+
 [物語（短編）・キャラクターライブラリ](docs/STORY.md) を自動生成モードのテンプレートから選べます。キャラクターを固定ID・画像SHA-256で登録して、複数キャラと背景・表情・秒数・セリフを指定します。AI台本自動生成は未接続、手入力・JSON往復・プロンプトのコピーに対応します。
 
 ![Linux Qtのキャラクターライブラリ。合成のキャラA/Bを登録](docs/screenshots/story-library.png)

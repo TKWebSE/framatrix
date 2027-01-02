@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from tempfile import mkdtemp
 
-from . import characters, credits, media, storage, voice_start, voicevox
+from . import auto_layout, characters, credits, media, storage, voice_start, voicevox
 from .characters import ImageRef
 from .manga import _captions, _wrap
 from .model import Asset, Clip, Credit, Project, Track, require, validate
@@ -214,8 +214,10 @@ def synthesize(draft, catalog, engine, report, silent):
     return result
 
 
-def compose(draft, catalog, assets, shots, audio, root):
-    project = Project(width=1080, height=1920, fps=FPS, assets=assets, background="#101a30")
+def compose(draft, catalog, assets, shots, audio, root, *, direction=auto_layout.PORTRAIT):
+    width, height = auto_layout.dimensions(direction)
+    landscape = direction == auto_layout.LANDSCAPE
+    project = Project(width=width, height=height, fps=FPS, assets=assets, background="#101a30")
     ids = list(dict.fromkeys(key for s in draft.scenes for key in (s.speaker_id, s.companion_id) if key))
     actors = {key: Track("overlay", "キャラ: " + catalog[key].name) for key in ids}
     voices = {key: Track("narration", "音声: " + catalog[key].name) for key in ids}
@@ -227,24 +229,41 @@ def compose(draft, catalog, assets, shots, audio, root):
     project.tracks = [title, subtitles, *actors.values(), background, *voices.values(), Track("bgm", "BGM")]
     total = sum(s.seconds for s in draft.scenes) * FPS
     title.clips.append(
-        Clip(text="\n".join(_wrap(draft.title, 15)), length=total, y=-750, size=58, box=False)
+        Clip(
+            text="\n".join(_wrap(draft.title, 20 if landscape else 15)),
+            length=total,
+            y=-414 if landscape else -750,
+            size=48 if landscape else 58,
+            box=False,
+        )
     )
     outputs, start = [], 0
     for i, (scene, (main, side, back)) in enumerate(zip(draft.scenes, shots, strict=True)):
         length = scene.seconds * FPS
+        if landscape:
+            slot = (820, 590) if side is not None else (1560, 590)
+            main_scale = auto_layout.fit_scale(assets[main], (width, height), slot)
+            main_x, main_y = (-450 if side is not None else 0), 0
+            side_scale = (
+                auto_layout.fit_scale(assets[side], (width, height), slot) if side is not None else 0
+            )
+            side_x = 450
+        else:
+            main_scale, side_scale = (0.46 if side is not None else 0.76), 0.46
+            main_x, main_y, side_x = (-255 if side is not None else 0), 80, 255
         actors[scene.speaker_id].clips.append(
             Clip(
                 asset=main,
                 start=start,
                 length=length,
-                x=-255 if side is not None else 0,
-                y=80,
-                scale=0.46 if side is not None else 0.76,
+                x=main_x,
+                y=main_y,
+                scale=main_scale,
             )
         )
         if side is not None:
             actors[scene.companion_id].clips.append(
-                Clip(asset=side, start=start, length=length, x=255, y=80, scale=0.46)
+                Clip(asset=side, start=start, length=length, x=side_x, y=main_y, scale=side_scale)
             )
         if back is not None:
             background.clips.append(Clip(asset=back, start=start, length=length, cover=True))
@@ -265,13 +284,20 @@ def compose(draft, catalog, assets, shots, audio, root):
                 Asset(str(path), "audio", voicevox.duration(data), audio=True, credit=credit)
             )
             outputs.append((path, data))
-        _captions(subtitles, catalog[scene.speaker_id].name + "： " + scene.line, start, length)
+        _captions(
+            subtitles,
+            catalog[scene.speaker_id].name + "： " + scene.line,
+            start,
+            length,
+            landscape=landscape,
+        )
         start += length
     validate(project)
     return project, outputs
 
 
-def build(draft, profiles, folder, engine, report, *, confirmed, silent):
+def build(draft, profiles, folder, engine, report, *, confirmed, silent, direction=auto_layout.PORTRAIT):
+    auto_layout.dimensions(direction)
     require(confirmed is True and type(silent) is bool, "使用する素材と利用条件を確認してください。")
     catalog = check_draft(draft, profiles, ready=True, silent=silent)
     parent = storage.local(folder)
@@ -297,7 +323,7 @@ def build(draft, profiles, folder, engine, report, *, confirmed, silent):
 
     try:
         check_owner()
-        project, outputs = compose(draft, catalog, assets, shots, audio, root)
+        project, outputs = compose(draft, catalog, assets, shots, audio, root, direction=direction)
         path = root / "project.fmx"
         text, warnings = credits.report(project)
         if warnings:

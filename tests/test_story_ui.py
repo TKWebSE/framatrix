@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QRect, QTimer
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtWidgets import QApplication, QFileDialog
 
@@ -218,3 +218,30 @@ def test_long_multiline_credit_survives_library_editor(window, monkeypatch, tmp_
     modal(d, "editStoryCharacter", ProfileEditor, too_long)
     assert characters.load_library(out) == d.profiles
     d.reject()
+
+
+def test_story_landscape_selection_reuses_library_and_script(window, monkeypatch, tmp_path):
+    a = synthetic(tmp_path / "A.png", "#dd6633")
+    b = synthetic(tmp_path / "B.png", "#4455cc")
+    click(window, "autoGenerate")
+    window.manga_dialog.template.setCurrentIndex(1)
+    d = window.manga_dialog
+    assert d.direction.currentData() == "portrait"
+    register(d, monkeypatch, "キャラA", a)
+    register(d, monkeypatch, "キャラB", b)
+    d.tabs.setCurrentIndex(1)
+    add_scene(d, monkeypatch, 0, 2)
+    d.confirmed.setChecked(True)
+    before = d.draft()
+    d.direction.setCurrentIndex(1)
+    assert d.direction.currentData() == "landscape" and not d.confirmed.isChecked()
+    assert d.draft() == before and len(d.profiles) == 2
+    d.confirmed.setChecked(True)
+    assert d.grab(QRect(0, 0, d.width(), 220)).save(str(tmp_path / "story-direction-ui.png"))
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *_a, **_kw: str(tmp_path))
+    click(d, "generateStory", wait=False)
+    wait_until(lambda: window.manga_dialog is None or d.job is None)
+    assert window.manga_dialog is None, d.status.text()
+    settle(window)
+    assert (window.project.width, window.project.height) == (1920, 1080)
+    assert storage.load(window.path) == window.project

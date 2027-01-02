@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import storage, voice_art, voice_start, voicevox
+from . import auto_layout, storage, voice_art, voice_start, voicevox
 from .controls import button, combo, label, row, spin
 from .manga import DEFAULT_LINES, FPS, Draft, ImageChanged, build, image_digest, scene_lengths
 from .model import check_public_url, require
@@ -108,7 +108,8 @@ class MangaDialog(QDialog):
         content = QVBoxLayout(self.form)
         content.setContentsMargins(0, 0, 0, 0)
         content.setSpacing(10)
-        self.template = combo(["漫画紹介（縦型／約60秒）", "物語（短編・縦型）"], "mangaTemplate")
+        self.template = combo(["漫画紹介（約60秒）", "物語（短編）"], "mangaTemplate")
+        self.direction = auto_layout.direction_combo(combo, "mangaDirection")
         self.edit_scene = combo([f"{i:02}  {scene}" for i, scene in enumerate(SCENES, 1)], "mangaEditScene")
         self.edit_scene.setAccessibleName("生成後に開く場面")
         self.edit_scene.setToolTip("選んだ場面の先頭字幕をタイムラインで開きます。全5場面が生成されます。")
@@ -118,10 +119,11 @@ class MangaDialog(QDialog):
                 None,
                 label("テンプレート  ", "hint"),
                 self.template,
-                label("   9:16   1080 × 1920    ", "clock"),
-                row(label("  生成後に開く場面", "hint"), self.edit_scene),
+                label("動画の向き", "hint"),
+                self.direction,
             )
         )
+        content.addWidget(row(None, label("生成後に開く場面", "hint"), self.edit_scene))
         columns = QHBoxLayout()
         columns.setSpacing(10)
         columns.addWidget(self.script_panel(), 11)
@@ -145,6 +147,7 @@ class MangaDialog(QDialog):
         for edit in [*self.lines, self.work_url, self.referral]:
             edit.textChanged.connect(self.update_controls)
         self.cover.toggled.connect(self.update_previews)
+        self.direction.currentIndexChanged.connect(self.update_previews)
         self.confirmed.toggled.connect(self.update_controls)
         self.silent.toggled.connect(self.update_controls)
         self.styles.currentIndexChanged.connect(self.selection_changed)
@@ -330,6 +333,7 @@ class MangaDialog(QDialog):
         self.paint_previews()
 
     def paint_previews(self):
+        width, height = auto_layout.dimensions(self.direction.currentData())
         for i, swap in enumerate(self.swaps, 1):
             swap.setEnabled(i < len(self.images))
         for i, slot in enumerate(self.slots):
@@ -339,7 +343,7 @@ class MangaDialog(QDialog):
             image = self.thumbnails[i]
             if self.cover.isChecked():
                 w, h = image.width(), image.height()
-                cw, ch = max(1, min(w, h * 9 // 16)), max(1, min(h, w * 16 // 9))
+                cw, ch = max(1, min(w, h * width // height)), max(1, min(h, w * height // width))
                 image = image.copy((w - cw) // 2, (h - ch) // 2, cw, ch)
             slot.setPixmap(
                 QPixmap.fromImage(image).scaled(
@@ -480,7 +484,11 @@ class MangaDialog(QDialog):
             options=QFileDialog.Option.ShowDirsOnly | QFileDialog.Option.DontResolveSymlinks,
         )
         if folder:
-            self.run(GENERATE, lambda stop, report: build(draft, folder, self.engine, report))
+            direction = self.direction.currentData()
+            self.run(
+                GENERATE,
+                lambda stop, report: build(draft, folder, self.engine, report, direction=direction),
+            )
 
     def worker_done(self):
         job, self.job = self.job, None

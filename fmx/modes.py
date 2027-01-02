@@ -88,7 +88,7 @@ class ModeDialog(QDialog):
             (WIDE, "wideVideo", 1920, 1080),
             (SHORT, "shortVideo", 1080, 1920),
         ):
-            project = Project(width=w, height=h, fps=30)
+            project = Project.fresh(width=w, height=h, fps=30)
             choice = QToolButton()
             choice.setObjectName(key)
             choice.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)

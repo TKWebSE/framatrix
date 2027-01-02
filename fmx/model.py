@@ -22,6 +22,15 @@ class Credit:
     confirmed: bool = False
 
 
+@dataclass(frozen=True)
+class Speech:
+    script: str
+    speaker: str
+    uuid: str | None
+    style: str
+    key: int
+
+
 @dataclass
 class Asset:
     path: str
@@ -32,6 +41,7 @@ class Asset:
     audio: bool = False
     credit: Credit = field(default_factory=Credit)
     image_digest: str = ""
+    speech: Speech | None = None
 
 
 @dataclass
@@ -310,6 +320,19 @@ def validate(p):
     require(sum(bool(a.image_digest) for a in p.assets) <= 5, "テンプレートの確認済み画像は5枚までです")
     for a in p.assets:
         validate_credit(a.credit)
+        if a.speech is not None:
+            from . import voicevox
+            from .voice_art import speaker_uuid
+
+            v = a.speech
+            require(type(v) is Speech and a.kind == "audio" and a.audio and voicevox.valid_script(v.script))
+            require(v.uuid is None or (type(v.uuid) is str and speaker_uuid(v.uuid) == v.uuid))
+            try:
+                voicevox.name(v.speaker)
+                voicevox.name(v.style)
+                voicevox.check_id(v.key)
+            except voicevox.VoiceError as error:
+                raise ValueError("ナレーションの編集情報が不正です") from error
         string(a.image_digest, 64)
         require(not a.image_digest or (a.kind == "image" and re.fullmatch("[0-9a-f]{64}", a.image_digest)))
         string(a.path, 4096)

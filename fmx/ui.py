@@ -390,6 +390,7 @@ class MainWindow(QMainWindow):
     def editor(self):
         self.timeline = Timeline()
         self.timeline.selected.connect(self.select)
+        self.timeline.edit_speech.connect(self.edit_speech)
         self.timeline.extend_selection.connect(self.extend_selection)
         self.clip_menu = QMenu(self)
         self.clip_menu.setObjectName("clipMenu")
@@ -805,11 +806,20 @@ class MainWindow(QMainWindow):
         if self.voice_dialog and self.voice_dialog.isVisible():
             self.voice_dialog.ready()
 
-    def narrate(self):
+    def edit_speech(self, lane, index):
+        if self.job or self.voice_dialog:
+            return
+        asset = self.project.assets[self.project.tracks[lane].clips[index].asset]
+        if asset.speech is None:
+            return self.message("この音声には台本情報がありません。新規ナレーションから作成してください。")
+        self.select(lane, index)
+        self.narrate(target=(lane, index))
+
+    def narrate(self, *, target=None):
         self.autoplay = False
         self.waiting = False
         self.player.pause()
-        dialog = self.voice_dialog = VoiceDialog(self, Worker)
+        dialog = self.voice_dialog = VoiceDialog(self, Worker, target)
         dialog.finished.connect(self.voice_finished)
         dialog.open()
 

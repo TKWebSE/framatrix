@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import characters, story, voice_start, voicevox
+from . import auto_layout, characters, story, voice_start, voicevox
 from .controls import button, combo, label, row
 from .manga_dialog import FORMATS
 from .model import require
@@ -362,9 +362,19 @@ class StoryDialog(QDialog):
         self.form = QWidget()
         content = QVBoxLayout(self.form)
         content.setContentsMargins(0, 0, 0, 0)
-        self.template = combo(["漫画紹介（縦型／約60秒）", "物語（短編・縦型）"], "storyTemplate")
+        self.template = combo(["漫画紹介（約60秒）", "物語（短編）"], "storyTemplate")
+        self.direction = auto_layout.direction_combo(combo, "storyDirection")
         self.template.setCurrentIndex(1)
-        content.addWidget(row(label("自動生成モード", "logo"), None, label("テンプレート"), self.template))
+        content.addWidget(
+            row(
+                label("自動生成モード", "logo"),
+                None,
+                label("テンプレート"),
+                self.template,
+                label("動画の向き"),
+                self.direction,
+            )
+        )
         content.addWidget(hint("キャラクター素材を固定して使用。AI台本自動生成・画像生成は未接続です。"))
         self.tabs = QTabWidget()
         self.tabs.setObjectName("storyTabs")
@@ -379,12 +389,15 @@ class StoryDialog(QDialog):
         self.progress.setFixedWidth(110)
         self.cancel = button("閉じる", "cancelStory", self.reject)
         self.generate = button("保存先を選んで生成", "generateStory", self.create)
-        layout.addWidget(row(self.status, None, self.progress, self.cancel, self.generate))
+        footer = row(self.status, self.progress, self.cancel, self.generate)
+        footer.layout().setStretch(0, 1)
+        layout.addWidget(footer)
         self.template.currentIndexChanged.connect(self.switch_template)
         self.title.textChanged.connect(self.update_controls)
         self.theme.textChanged.connect(self.update_controls)
         self.silent.toggled.connect(self.update_controls)
         self.confirmed.toggled.connect(self.update_controls)
+        self.direction.currentIndexChanged.connect(lambda _: self.confirmed.setChecked(False))
         for item in self.findChildren(QPushButton):
             item.setAutoDefault(False)
         self.refresh()
@@ -700,10 +713,18 @@ class StoryDialog(QDialog):
         if folder:
             draft, profiles = self.draft(), self.profiles
             silent, confirmed = self.silent.isChecked(), self.confirmed.isChecked()
+            direction = self.direction.currentData()
             self.run(
                 "物語生成",
                 lambda stop, report: story.build(
-                    draft, profiles, folder, self.engine, report, confirmed=confirmed, silent=silent
+                    draft,
+                    profiles,
+                    folder,
+                    self.engine,
+                    report,
+                    confirmed=confirmed,
+                    silent=silent,
+                    direction=direction,
                 ),
             )
 

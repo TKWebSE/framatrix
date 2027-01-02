@@ -94,7 +94,11 @@ def test_cancel_edit_and_project_dialog(editor, monkeypatch, tmp_path, clock):  
     click(editor, "exportVideo")
     assert not list(tmp_path.iterdir()) and editor.job is None
     click(editor, "exportVideo")
-    assert initial == ["", str(tmp_path / "20261229_174751.mp4"), str(tmp_path / "20261229_174751_001.mp4")]
+    assert initial == [
+        str(tmp_path),
+        str(tmp_path / "20261229_174751.mp4"),
+        str(tmp_path / "20261229_174751_001.mp4"),
+    ]
     assert editor.path is None and editor.project is before
     video, _ = probe(target.with_suffix(".mp4"))
     assert int(video["nb_frames"]) == before.duration

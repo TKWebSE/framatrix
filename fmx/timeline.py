@@ -34,7 +34,9 @@ class Timeline(QAbstractScrollArea):
         super().__init__()
         self.setObjectName("timeline")
         self.setAccessibleName("タイムライン")
-        self.setAccessibleDescription("左右キーでフレーム移動。クリップはドラッグで移動・トリム。")
+        self.setAccessibleDescription(
+            "左右キーでフレーム移動。ナレーションの単一選択中は Tab で次、Shift+Tab で前。クリップはドラッグで移動・トリム。"
+        )
         self.project = None
         self.extra = set()
         self.lane, self.clip, self.head = -1, -1, 0
@@ -51,7 +53,7 @@ class Timeline(QAbstractScrollArea):
         self.setMinimumHeight(150)  # Ruler and three track rows.
         self.setMouseTracking(True)
         self.setToolTip(
-            "Ctrl＋クリックでコピーするクリップを複数選択。目盛りをクリックして移動。クリップ中央で移動、両端でトリム。左端の丸で表示・消音を切替。"
+            "Ctrl＋クリックでコピーするクリップを複数選択。ナレーションの単一選択中は Tab で次、Shift+Tab で前。目盛りをクリックして移動。クリップ中央で移動、両端でトリム。左端の丸で表示・消音を切替。"
         )
 
     def sync(self, project, lane, clip):
@@ -380,6 +382,73 @@ class Timeline(QAbstractScrollArea):
 
     def lane_at(self, y):
         return (y - self.vertical(0)) // self.row
+
+    def event(self, event):
+        # QWidget consumes Tab before keyPressEvent to move focus. Intercept only
+        # when a timeline-owned, single narration selection really uses it.
+        if event.type() == QEvent.Type.KeyPress and self.hasFocus():
+            key, mods = event.key(), event.modifiers()
+            normal, shift = Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.ShiftModifier
+            if key == Qt.Key.Key_Tab and mods == normal:
+                step = 1
+            elif (key in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab) and mods == shift) or (
+                key == Qt.Key.Key_Backtab and mods == normal
+            ):
+                step = -1
+            else:
+                step = 0
+            if step and self.select_narration(step):
+                event.accept()
+                return True
+        return super().event(event)
+
+    def select_narration(self, step):
+        # Preserve focus traversal for other clip kinds, empty/multiple selection,
+        # and a drag. Compute the order from the current project on every press.
+        p = self.project
+        if p is None or self.extra or self.drag or not 0 <= self.lane < len(p.tracks):
+            return False
+        track = p.tracks[self.lane]
+        if track.kind != "narration" or not 0 <= self.clip < len(track.clips):
+            return False
+        candidates = (
+            (clip.start, lane, index)
+            for lane, t in enumerate(p.tracks)
+            if t.kind == "narration"
+            for index, clip in enumerate(t.clips)
+        )
+        current = (track.clips[self.clip].start, self.lane, self.clip)
+        target = (
+            min((entry for entry in candidates if entry > current), default=None)
+            if step > 0
+            else max((entry for entry in candidates if entry < current), default=None)
+        )
+        if target is not None:
+            _, lane, index = target
+            self.selected.emit(lane, index)
+            self.reveal_clip(lane, p.tracks[lane].clips[index])
+        # At either end keep selection and focus, without wrapping.
+        return True
+
+    def reveal_clip(self, lane, clip):
+        # Scroll to the selected clip, not the playhead. Keep its beginning and
+        # track row visible, including after a jump across multiple tracks.
+        x = self.horizontal(clip.start)
+        width = self.viewport().width()
+        bar = self.horizontalScrollBar()
+        span = max(3, round(clip.length * self.zoom) - 1)
+        visible = max(1, width - self.left)
+        if x < self.left or (span > visible and x >= width - 12):
+            bar.setValue(round(clip.start * self.zoom))
+        elif span <= visible and x + span > width:
+            bar.setValue(round(clip.start * self.zoom) + span - visible)
+        y = self.vertical(lane)
+        bar = self.verticalScrollBar()
+        height = self.viewport().height()
+        if y < self.top:
+            bar.setValue(lane * self.row)
+        elif y + self.row > height:
+            bar.setValue(lane * self.row + self.row - max(self.row, height - self.top))
 
     def keyPressEvent(self, event):
         # Let the editor step frames instead of scrolling the viewport by one pixel.

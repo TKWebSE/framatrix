@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 from threading import Event
 from uuid import uuid4
 
-from PySide6.QtCore import QEvent, QSignalBlocker, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, QSignalBlocker, QSize, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QImage, QKeySequence, QShortcut
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoSink
 from PySide6.QtWidgets import (
@@ -44,7 +44,10 @@ from .scene_dialog import SceneDialog
 from .srt_dialog import SrtDialog
 from .style import STYLE
 from .timeline import Timeline, timecode
+from .voice_art import microphone
 from .voice_dialog import VoiceDialog
+from .voice_start import Service
+from .voicevox import Engine, VoiceError
 
 FILTER = "メディア (" + " ".join("*" + x for x in sorted(storage.MEDIA)) + ")"
 PROJECT = "FRAMATRIX (*.fmx)"
@@ -123,6 +126,7 @@ class MainWindow(QMainWindow):
         self.lane, self.index = -1, -1
         self.frame = 0
         self.manga_dialog = None
+        self.voice_service = Service()
         self.voice_dialog = None
         self.srt_dialog = None
         self.whisper_model = None  # Model file chosen for automatic subtitles in this session.
@@ -309,11 +313,23 @@ class MainWindow(QMainWindow):
         self.sizes.activated.connect(lambda _: self.settings())
         self.fps.activated.connect(lambda _: self.settings())
         self.background.editingFinished.connect(self.settings)
+        self.voice_button = button(
+            "VOICEVOX ナレーション", "voicevox", self.narrate, "VOICEVOX ナレーションを追加"
+        )
+        self.voice_button.setIconSize(QSize(21, 21))
+        self.voice_symbol = microphone()
+        self.voice_button.setIcon(self.voice_symbol)
+        self.approved_art = None
         content = panel(
             row(
                 label("素材", "panelTitle"),
                 None,
-                button("クレジット", "editCredits", self.edit_credits, "選択中の素材・字幕フォントの情報"),
+                button(
+                    "クレジット",
+                    "editCredits",
+                    self.edit_credits,
+                    "使用素材の一覧・概要欄のコピー・素材とフォントの表記",
+                ),
                 button("＋ 取り込み", "importMedia", self.import_files),
                 wrap=True,
             ),
@@ -324,7 +340,7 @@ class MainWindow(QMainWindow):
                 wrap=True,
             ),
             button("＋ タイムラインに配置", "addClip", self.add),
-            button("＋ VOICEVOX ナレーション", "voicevox", self.narrate),
+            self.voice_button,
             button(
                 "＋ AI 映像素材",
                 "scene",
@@ -622,6 +638,35 @@ class MainWindow(QMainWindow):
     def clear_export_credits(self):
         self.export_notes = None
         self.show_notes.hide()
+
+    def prepare_voice(self):
+        service = self.voice_service
+        if not service.approved or service.job:
+            return
+        self.message("VOICEVOX を準備中…")
+        service.engine = Engine()
+        service.job = Worker("VOICEVOX を準備", lambda stop, report: service.prepare(service.engine))
+        service.job.finished.connect(self.voice_prepared)
+        service.job.start()
+
+    def voice_prepared(self):
+        service = self.voice_service
+        job, service.job = service.job, None
+        job.wait()
+        job.deleteLater()
+        if self.closing:
+            if not self.job:
+                self.close()
+            return
+        service.error = (
+            str(job.error)
+            if isinstance(job.error, VoiceError)
+            else ("起動できませんでした。" if job.error else "")
+        )
+        if not self.job:
+            self.message(service.error or "VOICEVOX の準備ができました")
+        if self.voice_dialog and self.voice_dialog.isVisible():
+            self.voice_dialog.ready()
 
     def narrate(self):
         self.autoplay = False
@@ -1398,20 +1443,30 @@ class MainWindow(QMainWindow):
         self.ahead = path, identity, first, last, peak
 
     def resume_close(self):
-        # The dialog connected first, so it has already handled the end of its worker.
         self.close_after_dialog = False
         self.close()
 
     def closeEvent(self, event):
+        if self.close_after_dialog:
+            event.ignore()
+            return
         dialog = self.manga_dialog or self.voice_dialog or self.scene_dialog or self.srt_dialog
         if dialog is not None:
             job = dialog.job
             dialog.reject()  # Without a job this closes it, and the exit check below follows.
             if job is not None:
                 # The dialog must stay until its cancelled worker ends. Then come back here.
-                if not self.close_after_dialog:
-                    self.close_after_dialog = True
-                    job.finished.connect(self.resume_close)
+                self.close_after_dialog = True
+
+                # finished can already be queued. Wait for the dialog's GUI slot to
+                # consume the result, even if the thread ended before closeEvent.
+                def after_result():
+                    if dialog.job is job:
+                        QTimer.singleShot(20, after_result)
+                    else:
+                        self.resume_close()
+
+                QTimer.singleShot(0, after_result)
                 event.ignore()
                 return
         if not self.closing and not self.discard():
@@ -1428,6 +1483,14 @@ class MainWindow(QMainWindow):
             self.setDisabled(True)
             event.ignore()
             return
+        if self.voice_service.job:
+            self.closing = True
+            self.timer.stop()
+            self.setDisabled(True)
+            self.voice_service.engine.cancel()
+            event.ignore()
+            return
+        self.voice_service.shutdown()
         self.closing = True
         self.invalidate()
         self.still_renderer.release()

@@ -230,7 +230,7 @@ def test_parallel_catalog_preserves_choice_order(monkeypatch):
         assert child.stopped is engine.stopped and child is not engine
         assert budget.remaining <= voice_art.ART_TOTAL
         barrier.wait()
-        return {key: (None, None) for key in keys}
+        return voice_art.Artwork({key: (None, None) for key in keys}, {})
 
     monkeypatch.setattr(voice_art, "group_art", group)
     choices = voice_art.catalog(engine, progress.append)
@@ -258,7 +258,7 @@ def test_initial_url_preloads_only_representative_style(monkeypatch):
     calls = []
     info = {"portrait": portrait, "style_infos": [{"id": 3, "icon": one}, {"id": 1, "icon": two}]}
     monkeypatch.setattr(voice_art.ArtReader, "request", lambda *_: json.dumps(info).encode())
-    monkeypatch.setattr(voice_art.ArtReader, "load", lambda _, value, size: calls.append(value))
+    monkeypatch.setattr(voice_art.ArtReader, "load", lambda _, value, size: (calls.append(value), ""))
     result = voice_art.group_art(
         voicevox.Engine(),
         voice_art.ArtBudget(float("inf")),
@@ -267,3 +267,43 @@ def test_initial_url_preloads_only_representative_style(monkeypatch):
         3,
     )
     assert set(result) == {3} and portrait in calls and one in calls and two not in calls
+
+
+@pytest.mark.parametrize("failed_size", [96, 256])
+def test_single_image_transport_error_does_not_cache_substitute(monkeypatch, failed_size):
+    import hashlib
+    import json
+
+    uuid = "51a95de5-0334-4c4a-97b8-b7515abb723c"
+    resources = {}
+
+    def resource(size, red):
+        data = base64.b64decode(dummy_png((red, 45, 71)))
+        path = "/_resources/" + hashlib.sha256(data).hexdigest()
+        resources[path] = (size, data)
+        return f"http://127.0.0.1:{voicevox.PORT}" + path
+
+    response = {"portrait": resource(256, 31), "style_infos": [{"id": 9, "icon": resource(96, 81)}]}
+    failures = []
+
+    def fetch(self, method, path, **kwargs):
+        if path == "/speakers":
+            return json.dumps(
+                [{"speaker_uuid": uuid, "name": "sample", "styles": [{"name": "normal", "id": 9}]}]
+            ).encode()
+        if path.startswith("/speaker_info?"):
+            return json.dumps(response).encode()
+        size, data = resources[path]
+        if size == failed_size and not failures:
+            failures.append(size)
+            raise voicevox.VoiceError("503")
+        return data
+
+    monkeypatch.setattr(voicevox.Engine, "_request", fetch)
+    client = voicevox.Engine()
+    (choice,) = voice_art.catalog(client, max_groups=2)
+    assert choice.icon and choice.portrait and not choice.prefetched
+    assert choice.issue == voice_art.RETRY_IMAGE
+    loaded = voice_art.selected_art(client, choice)
+    assert loaded.icon.pixelColor(1, 1).red() == 81 and loaded.portrait.pixelColor(1, 1).red() == 31
+    assert not loaded.issue

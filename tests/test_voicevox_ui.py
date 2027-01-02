@@ -44,6 +44,12 @@ def signal_wav():
     return data.getvalue()
 
 
+MANIFEST = {
+    "name": "VOICEVOX ENGINE",
+    "brand_name": "VOICEVOX",
+    "uuid": "074fc39e-678b-4c13-8916-ffca8d505d1d",
+    "default_sampling_rate": 24000,
+}
 TEST_UUID = "51a95de5-0334-4c4a-97b8-b7515abb723c"
 
 
@@ -79,7 +85,9 @@ def engine(monkeypatch):
             body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
             server.calls.append((self.command, url.path, parse_qs(url.query), body))
             mime = "application/json"
-            if self.command == "GET" and url.path == "/speakers":
+            if self.command == "GET" and url.path == "/engine_manifest":
+                data = json.dumps(server.manifest).encode()
+            elif self.command == "GET" and url.path == "/speakers":
                 data = json.dumps(server.speakers).encode()
             elif self.command == "GET" and url.path == "/speaker_info":
                 uuid = parse_qs(url.query).get("speaker_uuid", [""])[0]
@@ -138,6 +146,7 @@ def engine(monkeypatch):
 
     with ThreadingTCPServer(("127.0.0.1", 0), Handler) as server:
         server.calls = []
+        server.manifest = MANIFEST.copy()
         server.wav = signal_wav()
         server.art = art_fixture()
         server.speakers = [
@@ -203,13 +212,12 @@ def prepare(editor, engine):
     assert dlg.isVisible()
     assert not dlg.script.acceptDrops() and not dlg.script.viewport().acceptDrops()
     dlg.findChild(QPlainTextEdit, "script").setPlainText(SCRIPT)
-    assert not engine.calls
     guide = dlg.findChild(QLabel, "confirmGuide")
-    assert guide.isVisible() and "規約を確認したら" in guide.text() and "クレジット" in guide.text()
-    click(dlg, "loadSpeakers", wait=False)
+    assert not guide.isVisible() and "規約を確認したら" in guide.text() and "クレジット" in guide.text()
     styles = dlg.findChild(QComboBox, "voiceStyle")
-    wait_until(lambda: styles.count() == 2, timeout=10)
+    wait_until(lambda: styles.count() == 2 and dlg.job is None, timeout=10)
     assert engine.calls == [
+        ("GET", "/engine_manifest", {}, b""),
         ("GET", "/speakers", {}, b""),
         ("GET", "/speaker_info", {"speaker_uuid": [TEST_UUID], "resource_format": ["url"]}, b""),
     ]
@@ -234,12 +242,14 @@ def test_create_voice_undo_reopen_and_mix(editor, engine, monkeypatch, tmp_path)
     settle(w)
     assert QApplication.activeModalWidget() is None and w.isEnabled()
     assert [(method, route) for method, route, _, _ in engine.calls] == [
+        ("GET", "/engine_manifest"),
         ("GET", "/speakers"),
         ("GET", "/speaker_info"),
+        ("GET", "/engine_manifest"),
         ("POST", "/audio_query"),
         ("POST", "/synthesis"),
     ]
-    query, synthesis = engine.calls[2:]
+    query, synthesis = engine.calls[4:]
     assert query[2]["text"] == [SCRIPT]
     assert query[2]["speaker"] == synthesis[2]["speaker"] == ["42"]
     assert json.loads(synthesis[3])["accent_phrases"][0]["moras"][0]["text"] == "テ"
@@ -281,7 +291,7 @@ def test_create_voice_undo_reopen_and_mix(editor, engine, monkeypatch, tmp_path)
         assert onset / 48000 == pytest.approx(12 / after.fps, abs=1 / after.fps)
         assert rms(samples, 0.7) > 300
         assert rms(samples, 1.6) < 30
-    assert len(engine.calls) == 4  # Neither reopening nor exporting re-synthesizes audio.
+    assert len(engine.calls) == 6  # Neither reopening nor exporting re-synthesizes audio.
 
 
 def test_cancel_synthesis_keeps_timeline_and_files(editor, engine, monkeypatch, tmp_path):
@@ -339,8 +349,10 @@ def test_invalid_script_and_existing_file_do_not_send_text(editor, engine, monke
     assert existing.read_bytes() == b"preserve"
     assert not editor.project.assets and not editor.project.duration
     assert engine.calls == [
+        ("GET", "/engine_manifest", {}, b""),
         ("GET", "/speakers", {}, b""),
         ("GET", "/speaker_info", {"speaker_uuid": [TEST_UUID], "resource_format": ["url"]}, b""),
+        ("GET", "/engine_manifest", {}, b""),
     ]
 
 
@@ -351,19 +363,19 @@ def test_artwork_matches_style_and_missing_is_nonfatal(editor, engine):
     assert styles.itemIcon(1).pixmap(40).toImage().pixelColor(20, 20).green() == 200
     assert dlg.speaker_name.text() == "テスト話者"
     assert dlg.speaker_style.text() == "小声"
-    pix = dlg.portrait.pixmap().toImage()
+    pix = dlg.portrait.icon().pixmap(96).toImage()
     assert pix.pixelColor(pix.width() // 2, pix.height() // 2).red() == 200
     QTest.keyClick(styles, Qt.Key.Key_Home)
     assert dlg.speaker_style.text() == "標準"
-    pix = dlg.portrait.pixmap().toImage()
+    pix = dlg.portrait.icon().pixmap(96).toImage()
     assert pix.pixelColor(pix.width() // 2, pix.height() // 2).blue() == 200
     assert dlg.credit.text() == "VOICEVOX:テスト話者"
 
     engine.art = None
     click(dlg, "loadSpeakers", wait=False)
-    wait_until(lambda: styles.count() == 2, timeout=10)
+    wait_until(lambda: styles.count() == 2 and dlg.job is None, timeout=10)
     assert styles.currentData() == ("テスト話者", 13)
-    assert not styles.itemIcon(0).isNull() and not dlg.portrait.pixmap().isNull()
+    assert not styles.itemIcon(0).isNull() and not dlg.portrait.icon().pixmap(96).isNull()
     assert dlg.generate.isEnabled()
     assert dlg.speaker_name.text() == "テスト話者"
     assert not editor.project.assets
@@ -394,17 +406,142 @@ def test_unloaded_choice_fetches_only_on_selection(editor, engine):
     click(editor, "voicevox")
     dlg = editor.voice_dialog
     dlg.script.setPlainText(SCRIPT)
-    click(dlg, "loadSpeakers", wait=False)
     wait_until(lambda: dlg.job is None and dlg.styles.count() == 4)
-    assert len(engine.calls) == 3
+    assert len(engine.calls) == 4
     assert dlg.choices[-1].icon is None
     assert dlg.choices[-1].uuid == str(UUID(int=2))
     dlg.styles.setCurrentIndex(3)
     wait_until(lambda: dlg.job is None)
-    assert len(engine.calls) == 4
+    assert len(engine.calls) == 5
     assert engine.calls[-1][2]["speaker_uuid"] == [str(UUID(int=2))]
     assert dlg.choices[-1].icon is not None and dlg.choices[-1].portrait is not None
     assert dlg.generate.isEnabled()
     dlg.styles.setCurrentIndex(0)
     dlg.styles.setCurrentIndex(3)
-    assert len(engine.calls) == 4  # in-dialog cache
+    assert len(engine.calls) == 5  # in-dialog cache
+
+
+def test_transient_image_error_retries_on_selection(editor, engine):
+    engine.art = None
+    click(editor, "voicevox")
+    dialog = editor.voice_dialog
+    dialog.script.setPlainText(SCRIPT)
+    wait_until(lambda: dialog.job is None and dialog.styles.count() == 2)
+    assert len(engine.calls) == 4
+    assert "画像の取得に失敗" in dialog.status.text() and dialog.generate.isEnabled()
+    engine.art = art_fixture()
+    dialog.styles.setCurrentIndex(1)
+    wait_until(lambda: dialog.job is None)
+    assert dialog.choices[1].portrait is not None and dialog.generate.isEnabled()
+    assert dialog.credit.text() == "VOICEVOX:テスト話者"
+    assert all(call[0] == "GET" for call in engine.calls)
+
+
+def test_auto_load_priority_retry_and_previous(editor, engine):
+    original = engine.speakers[0]
+    engine.speakers = []
+    click(editor, "voicevox")
+    d = editor.voice_dialog
+    d.script.setPlainText(SCRIPT)
+    wait_until(lambda: d.job is None)
+    assert (
+        not d.styles.isEnabled() and not d.generate.isEnabled() and "未取得" in d.styles.placeholderText()
+    )
+    engine.speakers = [
+        original,
+        {"name": "春日部つむぎ", "styles": [{"id": 55, "name": "標準"}]},
+        {"name": "ずんだもん", "styles": [{"id": 56, "name": "小声"}, {"id": 57, "name": "ノーマル"}]},
+    ]
+    click(d, "loadSpeakers", wait=False)
+    wait_until(lambda: d.job is None)
+    assert d.styles.currentData() == ("ずんだもん", 57)
+    assert d.credit.text() == "VOICEVOX:ずんだもん" and d.script.toPlainText() == SCRIPT
+    d.styles.setCurrentIndex(1)
+    d.reject()
+    click(editor, "voicevox")
+    d = editor.voice_dialog
+    wait_until(lambda: d.job is None)
+    assert d.styles.currentData() == ("テスト話者", 42) and not d.script.toPlainText()
+    engine.speakers = engine.speakers[1:2]
+    click(d, "loadSpeakers", wait=False)
+    wait_until(lambda: d.job is None)
+    assert d.styles.currentData() == ("春日部つむぎ", 55)
+    assert all(call[0] == "GET" for call in engine.calls)
+
+
+def test_picture_opens_shared_picker_with_mouse_and_space(editor, engine):
+    d = prepare(editor, engine)
+    QTest.mouseClick(d.portrait, Qt.MouseButton.LeftButton)
+    wait_until(d.styles.view().isVisible)
+    QTest.keyClick(d.styles.view(), Qt.Key.Key_Home)
+    QTest.keyClick(d.styles.view(), Qt.Key.Key_Return)
+    wait_until(lambda: not d.styles.view().isVisible())
+    assert d.styles.currentData() == ("テスト話者", 13)
+    assert "標準" in d.portrait.accessibleName()
+    assert d.credit.text() == "VOICEVOX:テスト話者"
+    d.portrait.setFocus()
+    QTest.keyClick(d.portrait, Qt.Key.Key_Space)
+    wait_until(d.styles.view().isVisible)
+    QTest.keyClick(d.styles.view(), Qt.Key.Key_Escape)
+    assert d.generate.isEnabled()
+
+
+def test_script_takes_spare_space_and_terms_are_optional(editor, engine):
+    d = prepare(editor, engine)
+    d.resize(520, 470)
+    QTest.qWait(50)
+    assert d.width() <= 520 and d.height() <= 470
+    assert d.script.height() >= 130 and d.script.y() > d.styles.y() + d.styles.height()
+    assert d.generate.isVisible() and d.cancel.isVisible() and not d.credit.isVisible()
+    size = d.script.size()
+    d.resize(790, 700)
+    QTest.qWait(50)
+    assert d.script.height() > size.height() + 140 and d.script.width() > size.width()
+    d.script.setPlainText("あ" * 301)
+    assert "301" in d.count.text() and not d.generate.isEnabled()
+    d.script.setPlainText(SCRIPT)
+    d.script.setFocus()
+    QTest.keyClick(d.script, Qt.Key.Key_Tab)
+    assert d.rules.hasFocus()
+    click(d, "voiceTerms", wait=False)
+    assert d.credit.isVisible() and d.credit.text() == "VOICEVOX:テスト話者"
+    d.terms.reject()
+    assert d.script.toPlainText() == SCRIPT and d.generate.isEnabled()
+    assert all(call[0] == "GET" for call in engine.calls)
+
+
+def test_voice_button_uses_only_approved_current_pixels(editor, engine):
+    b = editor.voice_button
+    default = b.icon().cacheKey()
+    assert not b.icon().isNull() and "ナレーション" in b.accessibleName()
+    assert not engine.calls
+    d = prepare(editor, engine)
+    assert b.icon().cacheKey() == default and not d.use_icon.isChecked()
+    click(d, "voiceTerms", wait=False)
+    d.use_icon.click()
+    assert b.icon().cacheKey() != default
+    d.terms.reject()
+    d.styles.setCurrentIndex(0)
+    assert b.icon().cacheKey() == default and not d.use_icon.isChecked()
+    d.styles.setCurrentIndex(1)
+    assert b.icon().cacheKey() != default
+    engine.art["style_infos"][1]["icon"] = dummy_png((40, 100, 100))
+    click(d, "loadSpeakers", wait=False)
+    wait_until(lambda: d.job is None)
+    assert b.icon().cacheKey() == default and not d.use_icon.isChecked()
+    assert d.credit.text() == "VOICEVOX:テスト話者"
+    assert not editor.project.assets
+
+
+def test_substitute_keeps_validation_warning_local_to_the_affected_style(editor, engine):
+    engine.art["style_infos"][0]["icon"] = "not a valid image"
+    click(editor, "voicevox")
+    d = editor.voice_dialog
+    wait_until(lambda: d.job is None)
+    d.script.setPlainText(SCRIPT)
+    assert d.choices[0].icon and d.choices[0].portrait  # Both use the valid shared portrait.
+    assert "ハッシュ" in d.status.text() and d.generate.isEnabled()
+    assert d.choices[0].prefetched  # No automatic retry on a validation failure.
+    d.styles.setCurrentIndex(1)
+    assert not d.choices[1].issue and "ハッシュ" not in d.status.text()
+    assert d.generate.isEnabled() and all(call[0] == "GET" for call in engine.calls)

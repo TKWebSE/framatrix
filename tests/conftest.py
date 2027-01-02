@@ -72,3 +72,9 @@ def noise(tmp_path):
             wav.writeframes(samples.tobytes())
         paths.append(path)
     return paths
+
+
+@pytest.fixture(autouse=True)
+def isolate_voice_startup(monkeypatch):
+    # Never consult a developer's engine registration in an editor test.
+    monkeypatch.setattr("fmx.voice_start.read_setting", lambda: None)

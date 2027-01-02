@@ -38,6 +38,10 @@ class VoiceError(Exception):
     """Only fixed messages may reach the UI. Never print engine data or request URLs."""
 
 
+class Refused(VoiceError):
+    """No listener, distinct from an existing service sending a bad response."""
+
+
 def check(condition, reason="unexpected JSON structure or value"):
     """Reasons are fixed text and checked numbers, never text taken from the engine."""
     if not condition:
@@ -240,7 +244,10 @@ class Engine:
         timer.start()
         try:
             with closing(HTTPConnection("127.0.0.1", PORT, timeout=min(5, timeout))) as client:
-                client.connect()
+                try:
+                    client.connect()
+                except ConnectionRefusedError:
+                    raise Refused(OFFLINE) from None
                 self.sock = client.sock
                 self.checkpoint()
                 self.sock.settimeout(timeout)

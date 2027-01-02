@@ -1,11 +1,13 @@
 """User-entered attribution. No URL lookup or clipboard write without a click."""
 
+from dataclasses import replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
+    QComboBox,
     QDialog,
     QFormLayout,
     QLineEdit,
@@ -123,59 +125,173 @@ class CreditForm(QWidget):
         self.confirmed.setChecked(initial.confirmed)
         form.addRow(self.confirmed)
 
-    def read(self):
+        for field in self.fields.values():
+            field.textChanged.connect(self.invalidate)
+
+    def invalidate(self):
+        self.confirmed.setChecked(False)
+
+    def load(self, credit):
+        for key, field in self.fields.items():
+            value = getattr(credit, key)
+            if isinstance(field, QPlainTextEdit):
+                field.setPlainText(value)
+            else:
+                field.setText(value)
+        self.confirmed.setChecked(credit.confirmed)
+
+    def read(self, *, validate=True):
         fields = {}
         for key, field in self.fields.items():
             value = field.toPlainText() if isinstance(field, QPlainTextEdit) else field.text()
             fields[key] = value.strip()
         credit = Credit(**fields, confirmed=self.confirmed.isChecked())
-        validate_credit(credit)
+        if validate:
+            validate_credit(credit)
         return credit
+
+
+class Summary(QWidget):
+    def __init__(self, editing):
+        super().__init__()
+        layout = QVBoxLayout(self)
+        if editing:
+            layout.addWidget(label("タイムラインで使用中の素材（コピー対象外）", "panelTitle"))
+            self.inventory = QPlainTextEdit()
+            self.inventory.setReadOnly(True)
+            self.inventory.setMaximumHeight(90)
+            self.inventory.setPlaceholderText("使用中の素材がありません。")
+            layout.addWidget(self.inventory)
+        layout.addWidget(label("概要欄用テキスト", "panelTitle"))
+        self.preview = QPlainTextEdit()
+        self.preview.setObjectName("creditPreview")
+        self.preview.setReadOnly(True)
+        self.preview.setPlaceholderText("公開用の記載がありません。")
+        layout.addWidget(self.preview, 1)
+        self.issues = QPlainTextEdit()
+        self.issues.setObjectName("creditWarnings")
+        self.issues.setReadOnly(True)
+        self.issues.setMaximumHeight(92)
+        self.warning_label = label("")
+        layout.addWidget(self.warning_label)
+        layout.addWidget(self.issues)
+        self.status = label("", "hint")
+        self.status.setWordWrap(True)
+        self.copy = button("概要欄用にコピー", "copyCredits", self.copy_text)
+        self.copy.setAutoDefault(False)
+        layout.addWidget(row(self.status, None, self.copy))
+
+    def show_report(self, data):
+        text, warnings = data
+        self.preview.setPlainText(text)
+        self.warning_label.setText(f"確認が必要な項目  {len(warnings)} 件（コピー対象外）")
+        self.issues.setPlainText("\n".join(warnings))
+        self.issues.setVisible(bool(warnings))
+        self.copy.setEnabled(bool(text))
+        self.status.setText("規約への適合は自動判定できません。")
+
+    def copy_text(self):
+        QApplication.clipboard().setText(self.preview.toPlainText())
+        self.status.setText("概要欄用テキストをコピーしました。")
 
 
 class EditCredits(QDialog):
     def __init__(self, owner, index):
         super().__init__(owner)
-        self.setWindowTitle("素材のクレジット")
-        self.resize(535, 490)
-        layout = QVBoxLayout(self)
-        tabs = QTabWidget()
-        self.index = index
+        self.setWindowTitle("プロジェクトのクレジット")
+        self.resize(670, 580)
         p = owner.project
-        if index >= 0:
-            asset = p.assets[index]
-            self.media = CreditForm(asset.credit)
-            tabs.addTab(self.media, "選択中の素材")
-            layout.addWidget(label(Path(asset.path).name[:55], "panelTitle"))
+        layout = QVBoxLayout(self)
+        self.tabs = QTabWidget()
+        self.summary = Summary(True)
+        self.tabs.addTab(self.summary, "編集中の概要欄")
+        self.drafts = {}
+        self.index = -1
+        if p.assets:
+            page = QWidget()
+            box = QVBoxLayout(page)
+            self.selector = QComboBox()
+            self.selector.setAccessibleName("表記を編集する素材")
+            self.selector.setSizeAdjustPolicy(
+                QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+            )
+            for i, asset in enumerate(p.assets):
+                self.selector.addItem(f"素材 {i + 1}  {Path(asset.path).name}")
+            self.index = max(0, index)
+            self.selector.setCurrentIndex(self.index)
+            self.media = CreditForm(p.assets[self.index].credit)
+            box.addWidget(self.selector)
+            box.addWidget(self.media)
+            self.tabs.addTab(page, "素材ごとの表記")
+            self.selector.currentIndexChanged.connect(self.select)
         self.font = CreditForm(p.font_credit)
-        tabs.addTab(self.font, "字幕フォント")
-        layout.addWidget(tabs)
-        self.status = label("規約 URL と利用条件メモは概要欄に含まれません。", "hint")
+        self.tabs.addTab(self.font, "字幕フォント")
+        layout.addWidget(self.tabs)
+        self.status = label("", "hint")
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         layout.addWidget(
             row(
                 None,
-                button("キャンセル", "cancelCredits", self.reject),
+                button("閉じる（変更を破棄）", "cancelCredits", self.reject),
                 button("反映", "saveCredits", self.apply),
             )
         )
+        self.tabs.currentChanged.connect(self.refresh)
+        self.refresh()
+
+    def select(self, index):
+        self.drafts[self.index] = self.media.read(validate=False)
+        self.index = index
+        self.media.load(self.drafts.get(index, self.parent().project.assets[index].credit))
+
+    def changes(self):
+        if self.index >= 0:
+            self.drafts[self.index] = self.media.read(validate=False)
+        changes = {}
+        for index, credit in self.drafts.items():
+            try:
+                validate_credit(credit)
+            except ValueError as e:
+                raise ValueError(f"素材 {index + 1}  {e}") from None
+            if credit != self.parent().project.assets[index].credit:
+                changes[index] = credit
+        return self.font.read(), changes
+
+    def refresh(self):
+        self.status.setText("「反映」で編集内容を確定します。規約 URL と利用条件メモはコピーしません。")
+        if self.tabs.currentIndex() != 0:
+            return
+        p = self.parent().project
+        try:
+            font, changes = self.changes()
+        except ValueError as e:
+            self.summary.inventory.clear()
+            self.summary.show_report(("", [str(e)]))
+            self.status.setText("入力内容を修正してください。")
+            return
+        assets = list(p.assets)
+        for i, credit in changes.items():
+            assets[i] = replace(assets[i], credit=credit)
+        preview = replace(p, assets=assets, font_credit=font)
+        self.summary.inventory.setPlainText("\n".join(title for title, _ in used(preview)))
+        self.summary.show_report(report(preview))
+        if changes or font != p.font_credit:
+            self.status.setText("未反映の変更を含むプレビューです。「反映」で編集内容を確定します。")
 
     def apply(self):
         try:
-            font = self.font.read()
-            if self.index >= 0:
-                media = self.media.read()
+            font, changes = self.changes()
         except ValueError as error:
             self.status.setText(str(error))
             return
 
         def edit(p):
             p.font_credit = font
-            if self.index >= 0:
-                p.assets[self.index].credit = media
+            for i, credit in changes.items():
+                p.assets[i].credit = credit
 
-        if self.parent().edit(edit):
+        if (not changes and font == self.parent().project.font_credit) or self.parent().edit(edit):
             self.accept()
 
 
@@ -183,31 +299,10 @@ class ExportCredits(QDialog):
     def __init__(self, owner, data):
         super().__init__(owner)
         self.setWindowTitle("書き出した動画のクレジット")
-        self.resize(580, 480)
-        text, warnings = data
+        self.resize(610, 480)
         layout = QVBoxLayout(self)
-        layout.addWidget(label("概要欄用テキスト", "panelTitle"))
-        self.preview = QPlainTextEdit()
-        self.preview.setObjectName("creditPreview")
-        self.preview.setReadOnly(True)
-        self.preview.setPlainText(text)
-        self.preview.setPlaceholderText("書き出しに使った素材に公開用の記載がありません。")
-        layout.addWidget(self.preview)
-        if warnings:
-            issues = QPlainTextEdit()
-            issues.setObjectName("creditWarnings")
-            issues.setReadOnly(True)
-            issues.setMaximumHeight(110)
-            issues.setPlainText("\n".join(warnings))
-            layout.addWidget(label(f"確認が必要な素材  {len(warnings)} 件"))
-            layout.addWidget(issues)
-        self.status = label("規約への適合は自動判定できません。公開前に内容をご確認ください。", "hint")
-        layout.addWidget(self.status)
-        copy = button("概要欄用にコピー", "copyCredits", self.copy_text)
-        copy.setEnabled(bool(text))
-        copy.setAutoDefault(False)
-        layout.addWidget(row(None, button("閉じる", "closeCredits", self.accept), copy))
-
-    def copy_text(self):
-        QApplication.clipboard().setText(self.preview.toPlainText())
-        self.status.setText("概要欄用テキストをコピーしました。")
+        layout.addWidget(label("書き出し完了時の概要欄", "panelTitle"))
+        summary = Summary(False)
+        summary.show_report(data)
+        layout.addWidget(summary)
+        layout.addWidget(row(None, button("閉じる", "closeCredits", self.accept)))

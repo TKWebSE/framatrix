@@ -560,7 +560,7 @@ def _record(cls, item, **children):
         item.setdefault("image_digest", "")
         if type(item.get("speech")) is dict:
             item["speech"].setdefault("tuning", "")
-        item["speech"] = _record(Speech, item["speech"]) if "speech" in item else None
+        item["speech"] = _record(Speech, item["speech"]) if item.get("speech") is not None else None
     if type(item) is dict and cls is Clip:
         for name, default in OPTIONAL.items():
             item.setdefault(name, default)

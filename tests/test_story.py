@@ -70,7 +70,11 @@ def test_library_roundtrip_identity_and_no_overwrite(example, tmp_path, monkeypa
         characters.validate_library((a, replace(b, id=a.id)))
 
 
-@pytest.mark.parametrize("bad", [b'{"schema":1,"schema":2}', b"not JSON", b" " * 262145, b'{"x":NaN}'])
+@pytest.mark.parametrize(
+    "bad",
+    [b'{"schema":1,"schema":2}', b"not JSON", b" " * 262145, b'{"x":NaN}'],
+    ids=["duplicate-key", "invalid-json", "oversize", "nonfinite"],
+)
 def test_reject_bad_json(bad):
     with pytest.raises(ValueError):
         characters.decode(bad)

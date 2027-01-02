@@ -23,19 +23,21 @@ def prompts(monkeypatch):
 
 
 @pytest.mark.parametrize("action,attribute", DIALOGS)
-def test_idle_dialog_closes_with_the_window(window, action, attribute):
+def test_idle_dialog_closes_with_the_window(window, engine, action, attribute):
     click(window, action)
+    wait_until(lambda: getattr(window, attribute).job is None)
     assert getattr(window, attribute).isVisible()
     window.close()
     assert getattr(window, attribute) is None and not window.isVisible()
 
 
 @pytest.mark.parametrize("action,attribute", DIALOGS)
-def test_unsaved_edit_is_still_confirmed(window, prompts, action, attribute):
+def test_unsaved_edit_is_still_confirmed(window, prompts, engine, action, attribute):
     texts, answers = prompts
     click(window, "addText")
     before = window.project
     click(window, action)
+    wait_until(lambda: getattr(window, attribute).job is None)
     answers.append(Reply.No)
     window.close()
     assert getattr(window, attribute) is None
@@ -89,3 +91,18 @@ def test_generation_that_wins_the_race_does_not_replace_the_edit(window, prompts
     answers.append(Reply.No)
     window.resume_close()
     assert window.isVisible() and len(texts) == 1
+
+
+def test_close_after_voice_fetch_finished_before_qt_delivery(window, engine, prompts):
+    texts, answers = prompts
+    click(window, "addText")
+    before = window.project
+    answers.append(Reply.No)
+    click(window, "voicevox", wait=False)
+    # Hold the GUI thread until finished has been emitted but worker_done is still queued.
+    job = window.voice_dialog.job
+    assert job is not None and job.wait(10000)
+    window.close()
+    wait_until(lambda: window.voice_dialog is None, timeout=3)
+    assert texts == ["未保存の変更を破棄しますか？"]
+    assert window.isVisible() and window.project is before and not window.close_after_dialog

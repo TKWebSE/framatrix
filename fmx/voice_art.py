@@ -39,6 +39,7 @@ class VoiceChoice:
     portrait: QImage | None = None
     uuid: str | None = None
     prefetched: bool = False
+    issue: str = ""
 
 
 def speaker_uuid(value):
@@ -161,6 +162,19 @@ class ArtBudget:
             self.remaining += unused
 
 
+NO_IMAGE = "画像がありません"
+BAD_IMAGE = "画像の形式・サイズ・ハッシュを確認できません"
+RETRY_IMAGE = "画像の取得に失敗しました"
+
+
+def reason(error):
+    if str(error) == voicevox.INVALID:
+        return BAD_IMAGE
+    if str(error) == voicevox.TIMEOUT_MSG:
+        return "画像の取得がタイムアウトしました"
+    return RETRY_IMAGE
+
+
 class ArtReader:
     """Per-group cache; each worker owns its own cancellable Engine connection."""
 
@@ -168,6 +182,7 @@ class ArtReader:
         self.engine = engine
         self.budget = budget
         self.cache = {}
+        self.issue = ""
 
     def request(self, path, *, png=False):
         self.engine.checkpoint()
@@ -188,7 +203,10 @@ class ArtReader:
     def load(self, value, size):
         path = resource_path(value)
         if path is None:
-            return image(value, size)
+            result = image(value, size)
+            if result is None and value is not None:
+                self.issue = BAD_IMAGE
+            return result
         key = (path, size)
         if key in self.cache:
             return self.cache[key]
@@ -197,11 +215,22 @@ class ArtReader:
             result = (
                 decode_png(raw, size) if hashlib.sha256(raw).hexdigest() == path.rsplit("/", 1)[1] else None
             )
-        except voicevox.VoiceError:
+            if result is None:
+                self.issue = BAD_IMAGE
+        except voicevox.VoiceError as error:
             self.engine.checkpoint()
+            self.issue = reason(error)
             result = None
         self.cache[key] = result
         return result
+
+
+class Artwork(dict):
+    """Keep a safe failure category alongside optional pixels, never the response."""
+
+    def __init__(self, pairs, issue):
+        super().__init__(pairs)
+        self.issue = issue
 
 
 def group_art(engine, budget, uuid, keys, prefer=None):
@@ -214,10 +243,14 @@ def group_art(engine, budget, uuid, keys, prefer=None):
         # replies already contain the artwork, so retain it without extra GETs.
         if prefer in keys and isinstance(info, dict) and resource_path(info.get("portrait")):
             keys = {prefer}
-        return images(info, keys, budget.deadline, reader.load)
-    except voicevox.VoiceError:
+        result = images(info, keys, budget.deadline, reader.load)
+        # images() substitutes the available portrait for a missing icon (and
+        # vice versa). A substitute must not hide a transient transport error.
+        issue = reader.issue or ("" if isinstance(info, dict) else BAD_IMAGE)
+        return Artwork(result, issue)
+    except voicevox.VoiceError as error:
         engine.checkpoint()
-        return {key: (None, None) for key in keys}
+        return Artwork({key: (None, None) for key in keys}, reason(error))
 
 
 def catalog(engine, report=lambda _: None, max_groups=None):
@@ -227,6 +260,7 @@ def catalog(engine, report=lambda _: None, max_groups=None):
     groups = [(speaker_uuid(s.get("speaker_uuid")), s) for s in data]
     counts = Counter(uuid for uuid, _ in groups)
     art = {}
+    issues = {}
     talk_keys = {key for _, _, key in choices}
     jobs = []
     remaining = ART_PIXMAPS
@@ -273,11 +307,26 @@ def catalog(engine, report=lambda _: None, max_groups=None):
                     futures.append(pool.submit(group_art, child, budget, uuid, keys, first))
             for done, future in enumerate(as_completed(futures), 1):
                 engine.checkpoint()
-                art.update(future.result())
+                result = future.result()
+                art.update(result)
+                for key, (icon, portrait) in result.items():
+                    issue = getattr(result, "issue", "")
+                    if icon is None and portrait is None:
+                        issues[key] = issue or NO_IMAGE
+                    elif issue and issue != BAD_IMAGE:
+                        issues[key] = issue
                 report(done * 100 // len(jobs))
     engine.checkpoint()
     return [
-        VoiceChoice(who, style, key, *art.get(key, (None, None)), uuids.get(key), key in art)
+        VoiceChoice(
+            who,
+            style,
+            key,
+            *art.get(key, (None, None)),
+            uuids.get(key),
+            key in art and issues.get(key) in (None, BAD_IMAGE, NO_IMAGE),
+            issues.get(key, NO_IMAGE if key not in uuids else ""),
+        )
         for who, style, key in choices
     ]
 
@@ -288,7 +337,8 @@ def selected_art(engine, choice):
         return choice
     art = group_art(engine, ArtBudget(monotonic() + 6), choice.uuid, {choice.key})
     icon, portrait = art.get(choice.key, (None, None))
-    return replace(choice, icon=icon or choice.icon, portrait=portrait or choice.portrait)
+    issue = art.issue or ("" if portrait or icon else NO_IMAGE)
+    return replace(choice, icon=icon or choice.icon, portrait=portrait or choice.portrait, issue=issue)
 
 
 def update_icon(combo, choices, result):
@@ -320,3 +370,30 @@ def populate(combo, choices):
     for choice in choices:
         icon = QIcon(QPixmap.fromImage(choice.icon)) if choice.icon is not None else fallback
         combo.addItem(icon, f"{choice.name}  /  {choice.style}", (choice.name, choice.key))
+
+
+def microphone():
+    """An original, local-only button glyph. No microphone access."""
+    from PySide6.QtGui import QPen
+
+    pixmap = QPixmap(64, 64)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    ink = QColor("#7de0ce")
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(ink)
+    painter.drawRoundedRect(22, 4, 20, 34, 10, 10)
+    painter.setPen(QPen(ink, 5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    painter.drawArc(13, 9, 38, 38, 180 * 16, 180 * 16)
+    painter.drawLine(32, 47, 32, 58)
+    painter.drawLine(22, 58, 42, 58)
+    painter.end()
+    return QIcon(pixmap)
+
+
+def button_key(choice):
+    if choice is None or choice.icon is None or not choice.uuid:
+        return None
+    img = choice.icon.convertToFormat(QImage.Format.Format_RGBA8888)
+    return (choice.uuid, choice.key, img.size(), hashlib.sha256(img.constBits()).digest())

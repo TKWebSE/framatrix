@@ -376,6 +376,7 @@ class StoryDialog(QDialog):
                 self.template,
                 label("動画の向き"),
                 self.direction,
+                button("プリセット…", "storyPresets", self.open_presets),
             )
         )
         content.addWidget(hint("キャラクター素材を固定して使用。AI台本自動生成・画像生成は未接続です。"))
@@ -801,6 +802,34 @@ class StoryDialog(QDialog):
         else:
             self.result_project = job.result
             self.accept()
+
+    def open_presets(self):
+        from .preset_dialog import PresetDialog
+
+        if self.job:
+            return
+        dialog = PresetDialog(self, "story", self.capture_preset, self.apply_preset, self.editor.ask)
+        if dialog.exec() and dialog.applied is not None:
+            self.status.setText(dialog.note)
+        dialog.deleteLater()
+
+    def capture_preset(self, include):
+        content = {"title": self.title.text().strip(), "theme": self.theme.text().strip()}
+        return {
+            "direction": self.direction.currentData(),
+            "silent": self.silent.isChecked(),
+            "content": content if include else None,
+        }
+
+    def apply_preset(self, p):
+        # Scenes and characters stay as they are; each character keeps its own voice.
+        self.direction.setCurrentIndex(max(0, self.direction.findData(p.direction)))
+        self.silent.setChecked(p.silent)
+        if p.content is not None:
+            self.title.setText(p.content["title"])
+            self.theme.setText(p.content["theme"])
+        self.update_controls()
+        return f"プリセット「{p.name}」を開きました。"
 
     def switch_template(self, index):
         if index != 0 or self.job:

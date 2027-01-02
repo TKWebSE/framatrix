@@ -232,6 +232,7 @@ class MangaDialog(QDialog):
                 self.template,
                 label("動画の向き", "hint"),
                 self.direction,
+                button("プリセット…", "mangaPresets", self.open_presets),
             )
         )
         columns = QHBoxLayout()
@@ -603,6 +604,82 @@ class MangaDialog(QDialog):
                     self.styles.setCurrentIndex(i)
                     break
         self.update_controls()
+
+    def open_presets(self):
+        from .preset_dialog import PresetDialog  # story_dialog imports this module
+
+        if self.job:
+            return
+        dialog = PresetDialog(self, "manga", self.capture_preset, self.apply_preset, self.parent().ask)
+        if dialog.exec() and dialog.applied is not None:
+            self.status.setText(dialog.note)
+        dialog.deleteLater()
+
+    def capture_preset(self, include):
+        from . import characters
+
+        voice = None
+        data = self.styles.currentData() if self.catalog_ready else None
+        choice = next((c for c in self.choices if data and (c.name, c.key) == data), None)
+        if choice is not None:
+            voice = characters.Voice(choice.name, choice.style, choice.key)
+        content = None
+        if include:
+            content = {
+                "title": self.title.text().strip(),
+                "genre": self.genre.text().strip(),
+                "lines": [edit.toPlainText().strip() for edit in self.lines],
+                "work_url": self.work_url.text().strip(),
+                "referral": self.referral.text().strip(),
+            }
+        return {
+            "direction": self.direction.currentData(),
+            "silent": self.silent.isChecked(),
+            "voice": voice,
+            "speed": round(self.speed.value(), 2),
+            "advert": self.advert.isChecked(),
+            "cover": self.cover.isChecked(),
+            "character_id": self.character.currentData(),
+            "content": content,
+        }
+
+    def apply_preset(self, p):
+        """Restore the saved defaults. Say plainly what could not be restored."""
+        missing = []
+        self.direction.setCurrentIndex(max(0, self.direction.findData(p.direction)))
+        self.silent.setChecked(p.silent)
+        self.speed.setValue(p.speed)
+        self.cover.setChecked(p.cover)
+        self.advert_choice = p.advert
+        self.fill_characters()
+        found = self.character.findData(p.character_id) if p.character_id else 0
+        if found < 0:
+            missing.append("キャラ（キャラ設定に登録がありません）")
+            found = 0
+        self.character.setCurrentIndex(found)
+        if p.voice is not None:
+            index = next(
+                (
+                    i
+                    for i in range(self.styles.count())
+                    if self.styles.itemData(i) == (p.voice.name, p.voice.key)
+                ),
+                -1,
+            )
+            if index < 0:
+                missing.append(f"話者（{p.voice.name} / {p.voice.style} が現在の一覧にありません）")
+            else:
+                self.styles.setCurrentIndex(index)
+        if p.content is not None:
+            self.title.setText(p.content["title"])
+            self.genre.setText(p.content["genre"])
+            for edit, text in zip(self.lines, p.content["lines"], strict=True):
+                edit.setPlainText(text)
+            self.work_url.setText(p.content["work_url"])
+            self.referral.setText(p.content["referral"])
+        self.update_controls()
+        note = f"プリセット「{p.name}」を開きました。"
+        return note + ("反映できなかった項目: " + "、".join(missing) if missing else "")
 
     def choose_advert(self, checked):
         if not self.referral.text().strip():

@@ -6,7 +6,6 @@ from pathlib import Path
 from PySide6.QtCore import QElapsedTimer, Qt, QTimer
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
-    QApplication,
     QCheckBox,
     QDialog,
     QFileDialog,
@@ -16,16 +15,12 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from . import comfyui
+from . import comfyui, scene_prompt
 from .controls import button, combo, label, row, spin
 
 GUIDE = (
     "2段階で作ります。① 文章 → 画像（SDXL Turbo）　② 画像 → 約2〜4秒の無音動画（Stable Video Diffusion）\n"
     "②は画像をゆるやかに動かすだけで、演技や口パクの指示はできません。文字や顔は崩れることがあります。"
-)
-REQUEST = (
-    "次の場面を、画像生成モデル（SDXL Turbo）向けの英語の指示に直してください。"
-    "英文だけを500文字以内で返してください。\n\n"
 )
 # Seconds measured on an RTX 3080 (10 GB) at 512 x 320, including the first model load.
 STAGES = {
@@ -58,16 +53,17 @@ class SceneDialog(QDialog):
         self.count = label("", "hint")
         left.addWidget(row(label("場面の文章", "panelTitle"), None, self.count))
         left.addWidget(self.text)
-        self.english = self.editor_box("sceneEnglish", "翻訳した英語を貼り付けて、内容を確認してください")
-        self.ask = button("翻訳の依頼文をコピー", "copyTranslation", self.copy_request)
-        self.translation = label(
-            "画像モデルは日本語を理解できません。英語に直した文だけを送ります。\n"
-            "翻訳は自動では行いません。依頼文を ChatGPT や Claude などに貼り付けて使えます。",
+        self.translation = label("", "sceneTranslation")
+        self.translation.setWordWrap(True)
+        self.translation.setTextFormat(Qt.TextFormat.PlainText)
+        left.addWidget(self.translation)
+        guide = label(
+            "日本語は端末内の簡易辞書で変換（例：海、青い海、夕暮れの海）。"
+            "一般文の翻訳モデルは未導入。外部サービスへの送信はありません。",
             "hint",
         )
-        self.translation_title = row(label("モデルに送る英語", "panelTitle"), None, self.ask)
-        for widget in (self.translation_title, self.translation, self.english):
-            left.addWidget(widget)
+        guide.setWordWrap(True)
+        left.addWidget(guide)
 
         self.sizes = combo([name for name, _, _ in comfyui.SIZES], "sceneSize")
         project = editor.project
@@ -117,7 +113,9 @@ class SceneDialog(QDialog):
                 "hint",
             )
         )
-        self.status = label("ComfyUI を起動してから始めてください。", "sceneStatus")
+        self.status = label(
+            "接続未確認：ComfyUI を起動して①を押すと接続とモデルを確認します。", "sceneStatus"
+        )
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         self.cancel = button("閉じる", "cancelScene", self.reject)
@@ -145,7 +143,6 @@ class SceneDialog(QDialog):
         self.film.timeout.connect(self.next_frame)
         self.images, self.shown = [], 0
         self.text.textChanged.connect(self.update_controls)
-        self.english.textChanged.connect(self.update_controls)
         self.review.toggled.connect(self.update_controls)
         self.show_result()
 
@@ -162,23 +159,23 @@ class SceneDialog(QDialog):
         self.seed.setValue(random.randrange(2**31))
 
     def prompt(self):
-        """The exact text that will be sent, always visible in one of the two boxes."""
-        text = self.text.toPlainText()
-        return self.english.toPlainText() if comfyui.japanese(text) else text
-
-    def copy_request(self):
-        QApplication.clipboard().setText(REQUEST + self.text.toPlainText())
-        self.status.setText("依頼文をコピーしました。返ってきた英文を下の欄に貼り付けてください。")
+        return scene_prompt.resolve(self.text.toPlainText())[0]
 
     def update_controls(self):
         idle = self.job is None
-        translate = comfyui.japanese(self.text.toPlainText())
-        for widget in (self.translation_title, self.translation, self.english):
-            widget.setVisible(translate)
-        prompt = self.prompt()
-        self.count.setText(f"{len(prompt)} / {comfyui.MAX_PROMPT} 文字")
-        for box in (self.text, self.english):
-            box.setReadOnly(not idle)
+        text = self.text.toPlainText()
+        self.count.setText(f"{len(text)} / {comfyui.MAX_PROMPT} 文字")
+        self.text.setReadOnly(not idle)
+        if not text.strip():
+            self.translation.setText("場面を入力すると、使うモデル用の指示を確認できます。")
+        else:
+            try:
+                prompt, translated = scene_prompt.resolve(text)
+                self.translation.setText(
+                    "簡易辞書 → " + prompt if translated else "英語は入力したまま使用します。"
+                )
+            except comfyui.ComfyError as error:
+                self.translation.setText(str(error))
         for widget in (
             self.sizes,
             self.length,
@@ -187,11 +184,10 @@ class SceneDialog(QDialog):
             self.shuffle,
             self.review,
             self.pick,
-            self.ask,
         ):
             widget.setEnabled(idle)
         self.make_image.setText("① 画像を生成" if self.review.isChecked() else "①② 画像と動画を続けて生成")
-        self.make_image.setEnabled(idle and comfyui.valid_prompt(prompt))
+        self.make_image.setEnabled(idle and scene_prompt.valid_source(text))
         self.make_video.setEnabled(idle and self.still is not None)
         self.place_still.setEnabled(idle and self.still is not None)
         self.place.setEnabled(idle and self.footage is not None)
@@ -268,7 +264,12 @@ class SceneDialog(QDialog):
         )
 
     def create(self):
-        prompt, chosen, review = self.prompt(), self.settings(), self.review.isChecked()
+        try:
+            prompt = self.prompt()
+        except comfyui.ComfyError as error:
+            self.status.setText(str(error))
+            return
+        chosen, review = self.settings(), self.review.isChecked()
 
         def work(stop, report):
             engine = self.engine

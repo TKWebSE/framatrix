@@ -7,9 +7,9 @@ from threading import Thread
 
 import pytest
 from PySide6.QtGui import QImage
-from PySide6.QtWidgets import QApplication, QLabel, QPlainTextEdit
+from PySide6.QtWidgets import QLabel, QPlainTextEdit
 
-from fmx import comfyui, credits, storage
+from fmx import comfyui, credits, scene_prompt, storage
 from fmx.model import Project
 from tests import comfy
 from tests.test_ui import button, choose, click, dialogs, wait_until, window  # noqa: F401
@@ -328,17 +328,16 @@ def typed(dialog, name, text):
 
 def test_review_then_video_undo_and_export(window, engine, monkeypatch, tmp_path):  # noqa: F811
     dialog = start(window)
-    assert not engine.calls and not dialog.make_image.isEnabled() and not dialog.english.isVisible()
-    typed(dialog, "sceneText", "赤いティーポットが机にある")
-    # Japanese is never sent, and the English that will be sent must be visible first.
-    assert dialog.english.isVisible() and not dialog.make_image.isEnabled()
-    click(dialog, "copyTranslation", wait=False)
-    assert "赤いティーポット" in QApplication.clipboard().text()
-    typed(dialog, "sceneEnglish", "a red teapot on a desk")
+    assert not engine.calls and not dialog.make_image.isEnabled()
+    assert dialog.findChild(QPlainTextEdit, "sceneEnglish") is None
+    assert not dialog.make_video.isEnabled() and not dialog.place.isEnabled()
+    typed(dialog, "sceneText", "海")
+    assert dialog.make_image.isEnabled() and dialog.translation.text() == "簡易辞書 → ocean"
+    assert dialog.grab().save(str(tmp_path / "japanese-scene-ui.png"))
     click(dialog, "makeImage", wait=False)
     idle(dialog)
     assert len(engine.jobs) == 1 and not dialog.place.isEnabled()
-    assert engine.jobs[0]["prompt"]["text"]["inputs"]["text"] == "a red teapot on a desk"
+    assert engine.jobs[0]["prompt"]["text"]["inputs"]["text"] == "ocean"
     assert "VRAM 9.0 / 10.0 GiB" in dialog.state.text()
     click(dialog, "makeVideo", wait=False)
     idle(dialog)
@@ -351,7 +350,7 @@ def test_review_then_video_undo_and_export(window, engine, monkeypatch, tmp_path
     wait_until(lambda: window.scene_dialog is None, timeout=30)
     assert target.is_file() and target.with_suffix(".png").is_file()
     assert window.current.asset == 0 and window.assets.currentRow() == 0
-    assert "teapot" in window.project.assets[0].credit.conditions
+    assert "ocean" in window.project.assets[0].credit.conditions
     click(window, "undo")
     assert window.project == before and target.is_file()
 
@@ -410,3 +409,70 @@ def test_closing_the_window_cancels_a_running_job(window, engine):  # noqa: F811
     wait_until(lambda: not window.isVisible(), timeout=10)
     assert window.scene_dialog is None
     assert "/api/interrupt" in [path for path, _ in engine.cleanup]
+
+
+@pytest.mark.parametrize(
+    "source,expected",
+    [
+        ("海", "ocean"),
+        ("青い海", "blue ocean"),
+        ("夕暮れの海、白い雲。写真風", "ocean at dusk, white clouds, photographic"),
+        ("赤いティーポットが机にある", "a red teapot on a desk"),
+        ("海に夕日が沈んでいる", "sun setting over the ocean"),
+        ("夜の森、霧", "forest at night, mist"),
+        ("海, realistic", "ocean, realistic"),
+        ("a red teapot", "a red teapot"),
+    ],
+)
+def test_local_prompt_dictionary_and_english_passthrough(source, expected):
+    assert scene_prompt.resolve(source) == (expected, comfyui.japanese(source))
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "海ではない",
+        "海、知らない言葉",
+        "海の上に見たことのない形の建物",
+        "海、embedding：evil",
+        "海\x00",
+        "海" * 501,
+        "",
+        ("海、" * 100 + "青空、" * 60).strip("、"),
+    ],
+    ids=[
+        "negative",
+        "mixed-unknown",
+        "unrestricted",
+        "embedding",
+        "control",
+        "oversize",
+        "empty",
+        "expansion",
+    ],
+)
+def test_refuse_unknown_or_unsafe_text_without_partial_conversion(source):
+    with pytest.raises(comfyui.ComfyError):
+        scene_prompt.resolve(source)
+
+
+def test_unknown_japanese_no_network_then_correct_and_generate(window, engine):  # noqa: F811
+    dialog = start(window)
+    typed(dialog, "sceneText", "海ではない")
+    assert dialog.make_image.isEnabled()
+    assert "対応範囲外" in dialog.translation.text()
+    click(dialog, "makeImage", wait=False)
+    assert dialog.job is None and not engine.calls
+    assert "一般文の翻訳モデルは未導入" in dialog.status.text()
+    assert not dialog.make_video.isEnabled() and not dialog.place.isEnabled()
+    typed(dialog, "sceneText", "青い海")
+    click(dialog, "makeImage", wait=False)
+    idle(dialog)
+    assert dialog.make_video.isEnabled() and not dialog.place.isEnabled()
+    assert engine.jobs[0]["prompt"]["text"]["inputs"]["text"] == "blue ocean"
+    before = dialog.still
+    calls = list(engine.calls)
+    typed(dialog, "sceneText", "海ではない")
+    click(dialog, "makeImage", wait=False)
+    assert dialog.still is before and engine.calls == calls
+    dialog.reject()

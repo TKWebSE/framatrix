@@ -37,7 +37,7 @@ def choose(monkeypatch, results):
         assert Path(picker.directory().absolutePath()) == folder
         assert options & QFileDialog.Option.DontResolveSymlinks
         if initial_path.suffix == ".fmx":
-            assert picker.selectedFiles() == [str(initial_path)]
+            assert [Path(name) for name in picker.selectedFiles()] == [initial_path]
         seen.append((title, folder))
         picker.deleteLater()
         return str(next(answers)), ""

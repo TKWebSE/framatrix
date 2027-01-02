@@ -309,7 +309,20 @@ class Engine:
         return wav
 
 
-def generate(engine, project, frame, lane, text, style_id, filename, credit=None, *, guard=None):
+def generate(
+    engine,
+    project,
+    frame,
+    lane,
+    text,
+    style_id,
+    filename,
+    credit=None,
+    *,
+    guard=None,
+    speech=None,
+    target=None,
+):
     """Validate the complete edit before publishing a new file. Never overwrite."""
     try:
         path = storage.local(filename)
@@ -322,7 +335,10 @@ def generate(engine, project, frame, lane, text, style_id, filename, credit=None
         seconds = duration(wav)
         length = (len(wav) - 44) * project.fps // (2 * RATE)
         require(0 < length <= 86400 * project.fps - frame, "音声の長さが配置できる範囲を超えています。")
-        if not (0 <= lane < len(project.tracks) and project.tracks[lane].kind == "narration"):
+        if target is not None:
+            lane, index = target
+            require(project.tracks[lane].kind == "narration" and speech is not None)
+        elif not (0 <= lane < len(project.tracks) and project.tracks[lane].kind == "narration"):
             lane = next(
                 (i for i, t in enumerate(project.tracks) if t.kind == "narration"), len(project.tracks)
             )
@@ -330,8 +346,30 @@ def generate(engine, project, frame, lane, text, style_id, filename, credit=None
         def place(p):
             if lane == len(p.tracks):
                 p.tracks.append(Track("narration", "ナレーション"))
-            p.tracks[lane].clips.append(Clip(asset=len(p.assets), start=frame, length=length))
-            p.assets.append(Asset(str(path), "audio", seconds, audio=True, credit=credit or Credit()))
+            clips = p.tracks[lane].clips
+            if target is None:
+                clips.append(Clip(asset=len(p.assets), start=frame, length=length))
+            else:
+                clip = clips[index]
+                old = p.assets[clip.asset]
+                require(old.speech is not None)
+                untrimmed = not clip.offset and clip.length == int(old.duration * p.fps / clip.speed + 1e-6)
+                if untrimmed:
+                    end = clip.start + int(seconds * p.fps / clip.speed + 1e-6)
+                    require(
+                        not any(clip.end <= other.start < end for other in clips),
+                        "長くなった音声が次のクリップに重なります。先に間隔を広げてください。",
+                    )
+                    clip.length = end - clip.start
+                require(
+                    clip.offset + clip.length * clip.speed / p.fps <= seconds + 1e-6
+                    and max(clip.fade_in, clip.fade_out) <= clip.length,
+                    "トリムまたはフェードが新しい音声より長いため変更できません。",
+                )
+                clip.asset = len(p.assets)
+            p.assets.append(
+                Asset(str(path), "audio", seconds, audio=True, credit=credit or Credit(), speech=speech)
+            )
 
         trial = History(project)
         trial.apply(place)
@@ -346,7 +384,7 @@ def generate(engine, project, frame, lane, text, style_id, filename, credit=None
             engine.checkpoint()
             if guard is not None:
                 guard()
-        return place, (lane, len(trial.project.tracks[lane].clips) - 1)
+        return place, target if target is not None else (lane, len(trial.project.tracks[lane].clips) - 1)
     except FileExistsError:
         raise VoiceError("保存中に同名ファイルが作成されました。別の名前を指定してください。") from None
     except OSError:

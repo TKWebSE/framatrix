@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 
 from . import export_path, voice_art, voice_filename, voice_start, voicevox
 from .controls import button, combo, label, row
-from .model import Credit
+from .model import Credit, Speech
 from .voice_preview import AudioPreview
 
 TERMS = "https://voicevox.hiroshiba.jp/term/"
@@ -43,9 +43,12 @@ def initial_style(choices, previous):
 
 
 class VoiceDialog(QDialog):
-    def __init__(self, editor, worker):
+    def __init__(self, editor, worker, target=None):
         super().__init__(editor)
         self.editor, self.worker = editor, worker
+        self.target = target
+        self.source = editor.project
+        self.previous = None
         self.job = None
         self.preview = None
         self.close_after_preview = False
@@ -140,7 +143,7 @@ class VoiceDialog(QDialog):
         )
         layout.addWidget(self.script, 1)
         caution = label(
-            "WAV 名に台本冒頭が入り、エンジンのログに台本が残る場合があります。機密情報は入力しないでください。",
+            "台本と話者をプロジェクトに保存します。WAV 名とエンジンログにも残るため機密情報は入力しないでください。",
             "hint",
         )
         caution.setWordWrap(True)
@@ -148,6 +151,19 @@ class VoiceDialog(QDialog):
         self.rules = button("利用条件", "voiceTerms", self.terms.open)
 
         self.generate = button("生成して WAV を保存・配置", "generateVoice", self.create)
+        if target is not None:
+            c = self.source.tracks[target[0]].clips[target[1]]
+            old = self.source.assets[c.asset].speech
+            self.previous = (old.uuid, old.speaker, old.key)
+            self.script.setPlainText(old.script)
+            self.setWindowTitle("ナレーションを再編集")
+            self.generate.setText("変更を適用")
+            summary = label(
+                f"元の音声　{old.speaker} / {old.style}　{c.start} f　新しい WAV でこのクリップだけを更新します。",
+                "hint",
+            )
+            summary.setWordWrap(True)
+            layout.addWidget(summary)
         self.cancel = button("閉じる", "cancelVoice", self.reject)
         layout.addWidget(
             row(self.rules, label(f"{editor.frame} f", "hint"), None, self.cancel, self.generate)
@@ -320,7 +336,7 @@ class VoiceDialog(QDialog):
         if self.job is not None or not 0 <= index < len(self.choices):
             return
         choice = self.choices[index]
-        self.editor.last_voice = (choice.uuid, choice.name, choice.key)
+        self.previous = self.editor.last_voice = (choice.uuid, choice.name, choice.key)
         self.show_art_status()
         if choice.uuid is None or choice.key in self.attempted:
             return
@@ -443,7 +459,7 @@ class VoiceDialog(QDialog):
         args = (
             self.engine,
             self.editor.project,
-            self.editor.frame,
+            self.editor.frame if self.target is None else self.editor.current.start,
             self.editor.lane,
             self.script.toPlainText(),
             self.styles.currentData()[1],
@@ -451,9 +467,16 @@ class VoiceDialog(QDialog):
             Credit(notice=self.credit.text(), terms=TERMS, source="https://voicevox.hiroshiba.jp/"),
         )
 
+        choice = self.choices[self.styles.currentIndex()]
+        speech = Speech(self.script.toPlainText(), choice.name, choice.uuid, choice.style, choice.key)
+        target = self.target
+        if self.source is not self.editor.project:
+            self.status.setText("編集中のプロジェクトが変わりました。開き直してください。")
+            return
+
         def generate(stop, report):
             voice_start.verify(self.engine)
-            return voicevox.generate(*args, guard=guard)
+            return voicevox.generate(*args, guard=guard, speech=speech, target=target)
 
         self.run("音声を生成", generate)
 
@@ -499,18 +522,27 @@ class VoiceDialog(QDialog):
             self.styles.blockSignals(True)
             voice_art.populate(self.styles, self.choices)
             self.styles.setCurrentIndex(
-                initial_style(self.choices, getattr(self.editor, "last_voice", None))
+                initial_style(self.choices, self.previous or getattr(self.editor, "last_voice", None))
+                if self.target is None
+                else next(
+                    (i for i, c in enumerate(self.choices) if (c.uuid, c.name, c.key) == self.previous), -1
+                )
             )
             self.styles.blockSignals(False)
             self.preview_index = -2
             self.show_art_status()
             self.selection_changed()
+            if self.styles.currentIndex() < 0:
+                self.status.setText("元の話者を利用できません。変更先を選択してください。")
         elif job.kind == "選択した話者画像を取得":
             voice_art.update_icon(self.styles, self.choices, job.result)
             self.preview_index = -2
             self.update_controls()
             self.show_art_status()
         else:
+            if self.editor.project is not self.source:
+                self.status.setText("プロジェクトが変更されたため、新しい音声を配置しませんでした。")
+                return
             place, selection = job.result
             if self.editor.edit(place, selection):
                 self.editor.assets.setCurrentRow(len(self.editor.project.assets) - 1)

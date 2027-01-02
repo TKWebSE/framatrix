@@ -23,6 +23,7 @@ def timecode(frame, fps):
 
 
 class Timeline(QAbstractScrollArea):
+    edit_speech = Signal(int, int)
     selected = Signal(int, int)
     extend_selection = Signal(int, int)
     seek = Signal(int)
@@ -541,6 +542,25 @@ class Timeline(QAbstractScrollArea):
         if repaint and previous != target:
             if any(value and value[0] != "seek" for value in (previous, target)):
                 self.viewport().update()
+
+    def mouseDoubleClickEvent(self, e):
+        x, y = e.position().toPoint().toTuple()
+        lane = self.lane_at(y)
+        if (
+            self.project
+            and e.button() == Qt.MouseButton.LeftButton
+            and x >= self.left
+            and y >= self.top
+            and 0 <= lane < len(self.project.tracks)
+            and self.project.tracks[lane].kind == "narration"
+        ):
+            hit = self.clip_at(lane, x, y, e.modifiers())
+            if hit:
+                self.drag = None
+                self.edit_speech.emit(lane, hit[1])
+                e.accept()
+                return
+        super().mouseDoubleClickEvent(e)
 
     def mousePressEvent(self, e):
         if self.project is None:

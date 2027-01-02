@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import clip_actions, credits, demo, media, project_folder, render, storage
+from .asset_list import FORMAT, AssetList
 from .controls import Inspector, Screen, button, combo, label, row, spin
 from .export_path import mp4_destination, suggest_mp4
 from .manga_dialog import MangaDialog
@@ -45,7 +46,7 @@ from .scene_dialog import SceneDialog
 from .srt_dialog import SrtDialog
 from .story_dialog import StoryDialog
 from .style import STYLE
-from .timeline import Timeline, timecode
+from .timeline import Timeline, asset_clip, timecode
 from .voice_art import microphone
 from .voice_dialog import VoiceDialog
 from .voice_start import Service
@@ -301,9 +302,11 @@ class MainWindow(QMainWindow):
             getattr(self, name)()
 
     def library(self):
-        self.assets = QListWidget()
+        self.assets = AssetList(self)
         self.assets.setObjectName("assets")
-        self.assets.setToolTip("エクスプローラーから動画・画像・音声をここにドロップできます。")
+        self.assets.setToolTip(
+            "外部ファイルをここにドロップして取り込み。素材を1件つかんでトラックへ配置。"
+        )
         self.assets.itemDoubleClicked.connect(lambda _: self.add())
         self.assets.setMinimumSize(185, 75)
         # Fill the spare height but do not ask for more, so the media panel scrolls
@@ -914,14 +917,56 @@ class MainWindow(QMainWindow):
         event.accept()
         return paths
 
+    def asset_drag(self, event, *, enter=False, drop=False):
+        if not self.assets.active and not event.mimeData().hasFormat(FORMAT):
+            return False
+        event.ignore()
+        t = self.timeline
+        index = self.assets.index_for(event)
+        if (
+            index is None
+            or self.closing
+            or not self.main.isEnabled()
+            or QApplication.activeModalWidget() is not None
+        ):
+            t.set_placement(None)
+            return True
+        target = t.place_at(index, t.viewport().mapFrom(self, event.position().toPoint()))
+        t.set_placement(None if drop else target)
+        # Accept entry over the source list so Qt keeps sending drag moves.
+        if not target and not enter:
+            self.message(
+                "画像・動画は映像かオーバーレイへ、音声はナレーション・BGM・SEへ配置してください。"
+            )
+            return True
+        if target:
+            lane, c = target
+            if drop:
+                if not self.insert_clip(lane, c, head=c.start):
+                    return True
+            else:
+                self.message(
+                    f"{self.project.tracks[lane].name} に配置　{timecode(c.start, self.project.fps)}"
+                )
+        event.setDropAction(Qt.DropAction.CopyAction)
+        event.accept()
+        return True
+
+    def dragLeaveEvent(self, event):
+        self.timeline.set_placement(None)
+        super().dragLeaveEvent(event)
+
     def dragEnterEvent(self, event):
-        self.dragMoveEvent(event)
+        if not self.asset_drag(event, enter=True):
+            self.dragMoveEvent(event)
 
     def dragMoveEvent(self, event):
-        if self._drop_paths(event):
+        if not self.asset_drag(event) and self._drop_paths(event):
             event.accept(self.rect())
 
     def dropEvent(self, event):
+        if self.asset_drag(event, drop=True):
+            return
         paths = self._drop_paths(event, dropped=True)
         if paths:
             self.import_paths(paths)
@@ -1077,6 +1122,13 @@ class MainWindow(QMainWindow):
         self.select(-1, -1)
         self.refresh()
 
+    def insert_clip(self, lane, c, head=None):
+        return self.edit(
+            lambda work: work.tracks[lane].clips.append(c),
+            (lane, len(self.project.tracks[lane].clips)),
+            head=head,
+        )
+
     def add(self, text=False):
         p = self.project
         i = self.assets.currentRow()
@@ -1106,13 +1158,8 @@ class MainWindow(QMainWindow):
                     )
             c.size, c.y = max(12, round(min(p.width, p.height) / 15)), p.height * 0.32
         else:
-            c.asset = i
-            if kind != "image":
-                c.length = int(p.assets[i].duration * p.fps + 1e-6)
-        if (
-            self.edit(lambda work: work.tracks[lane].clips.append(c), (lane, len(p.tracks[lane].clips)))
-            and trimmed
-        ):
+            c = asset_clip(p, i, self.frame)
+        if self.insert_clip(lane, c) and trimmed:
             self.message("トリムされた音声のため、元の台本全体を入れました。字幕を調整してください。")
 
     def subtitles(self):

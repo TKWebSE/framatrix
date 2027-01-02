@@ -352,6 +352,8 @@ def test_no_network_remote_ipc_or_shell_entry_points():
             else:
                 continue
             for module in imports:
+                if source.name == "hyperframes.py" and module == "PySide6.QtNetwork.QNetworkInterface":
+                    continue  # Local interface status only. Rendering refuses live network links.
                 if source.name in LOOPBACK_CLIENTS and module in {
                     "http.client.HTTPConnection",
                     "http.client.HTTPException",

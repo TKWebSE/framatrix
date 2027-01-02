@@ -2,3 +2,4 @@
 *.py text eol=lf
 # Bundled fonts and their licences are kept byte for byte as published.
 fmx/assets/fonts/** -text
+examples/hyperframes/curve/index.html text eol=lf

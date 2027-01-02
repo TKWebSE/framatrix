@@ -12,6 +12,14 @@ Windows PCで動画を編集し、素材・音声・字幕を組み合わせて�
 
 [設計と保存形式](docs/DESIGN.md) ・ [テスト仕様](docs/TESTS.md) ・ [レビュー手順](docs/REVIEW.md) ・ [安全性の検査](docs/SECURITY.md) ・ [検証結果と未確認事項](docs/VERIFICATION.md)
 
+### HyperFrames の図解を編集する（任意の試験機能）
+
+生成済みの図解 MP4 は、通常起動の「＋ 取り込み」→「＋ タイムラインに配置」で編集できます。30秒の素材を使い、分割・日本語字幕・保存と再読込・再生・MP4 再出力を確認しました。編集には Node や Chromium は不要です。
+
+**同梱 HTML からの生成は既定でオフです。** サンドボックスを有効にした生成ボタンから再出力までの一貫試験は未完了です。試す場合は [ネットワークを外した専用 VM での検証手順](docs/HYPERFRAMES.md#vm-test) を参照してください。下の画像は生成済み MP4 を開いた編集画面です。
+
+![Linux の Qt で、HyperFrames で作成した30秒の二次ベジェ曲線の図解を取り込み、日本語字幕を重ねて再読込した FRAMATRIX の編集画面](docs/screenshots/hyperframes.png)
+
 ## 1. 開発目的
 
 - Adobe Premiere Pro などの月額契約に依存しない、手元で動作する動画編集環境を作る。

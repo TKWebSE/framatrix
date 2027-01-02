@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>点から曲線へ ｜ FRAMATRIX</title>
+<style>
+  body { margin: 0; background: #101822; color: #f5f1dd; }
+  #curve { position: relative; width: 1920px; height: 1080px; overflow: hidden; }
+  canvas { display: block; }
+</style>
+<div id="curve" data-composition-id="curve" data-width="1920" data-height="1080" data-start="0" data-duration="30" data-fps="30">
+  <canvas width="1920" height="1080"></canvas>
+</div>
+<script>
+  // Deterministic construction of a quadratic Bézier, including non-linear seeks.
+  const ctx = document.querySelector("canvas").getContext("2d");
+  const ink = "#101822", paper = "#f5f1dd", mint = "#69e4cd", gold = "#ffc25a";
+  const chapters = [
+    ["３つの点を置く", "両端を A と C にします。", "中央の B が曲がり方を決めます。"],
+    ["同じ割合で進む", "A から B、B から C へ。", "２つの点を同じ割合で動かします。"],
+    ["軌跡をたどる", "２つの点を結ぶ線の上でも、", "同じ割合だけ進むと曲線になります。"]
+  ];
+  function text(label, x, y, size, color = paper, bold = false) {
+    ctx.fillStyle = color;
+    ctx.font = (bold ? "700 " : "400 ") + size + "px 'Noto Sans CJK JP','Yu Gothic',sans-serif";
+    ctx.fillText(label, x, y);
+  }
+  function line(a, b, color, width = 2) {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.beginPath();
+    ctx.moveTo(...a);
+    ctx.lineTo(...b);
+    ctx.stroke();
+  }
+  function dot(p, radius, color) {
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(...p, radius, 0, 2 * Math.PI);
+    ctx.fill();
+  }
+  const mix = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
+  const clamp = t => Math.min(1, Math.max(0, t));
+  function ease(t) { return (1 - Math.cos(Math.PI * clamp(t))) / 2; }
+  function draw(s) {
+    const n = Math.min(2, Math.floor(s / 10)), u = s - n * 10;
+    ctx.fillStyle = ink;
+    ctx.fillRect(0, 0, 1920, 1080);
+    text("FRAMATRIX    /    MOTION STUDY     01", 100, 118, 31, mint, true);
+    text("QUADRATIC  BÉZIER", 1500, 118, 30);
+    line([100, 168], [1820, 168], "#425262");
+    for (let x = 830; x <= 1820; x += 45) {
+      for (let y = 242; y <= 884; y += 45) dot([x, y], 2.5, "#374453");
+    }
+    text("0" + (n + 1) + "    /    03", 100, 338, 40, gold, true);
+    text(chapters[n][0], 100, 467 + 24 * (1 - ease(u)), 82, paper, true);
+    text(chapters[n][1], 100, 602, 38);
+    text(chapters[n][2], 100, 668, 38);
+    const a = [912, 810], b = [1240, 303], c = [1740, 720];
+    const t = n === 0 ? ease(u / 8) : ease((u - 0.4) / 8.8);
+    const p = mix(a, b, t), q = mix(b, c, t), r = mix(p, q, t);
+    line(a, b, "#475e70", 5);
+    line(b, c, "#475e70", 5);
+    if (n === 0) {
+      line(a, mix(a, b, ease(u / 4)), mint, 6);
+      line(b, mix(b, c, ease((u - 4) / 4)), mint, 6);
+    } else {
+      line(a, p, mint, 6);
+      line(b, q, mint, 6);
+      line(p, q, paper, 4);
+    }
+    [a, b, c].forEach((v, i) => {
+      dot(v, 17, paper);
+      dot(v, 9, ink);
+      text("ABC"[i], v[0] - 14, v[1] + (i === 1 ? -36 : 65), 40, paper, true);
+    });
+    if (n > 0) {
+      dot(p, 14, mint);
+      dot(q, 14, mint);
+      text("t  =  " + t.toFixed(2), 100, 813, 46, mint, true);
+    }
+    if (n === 2) {
+      ctx.strokeStyle = gold;
+      ctx.lineWidth = 10;
+      ctx.beginPath();
+      ctx.moveTo(...a);
+      ctx.quadraticCurveTo(...p, ...r);
+      ctx.stroke();
+      dot(r, 22, gold);
+      dot(r, 9, ink);
+    }
+    for (let i = 0; i < 3; i++) {
+      const left = 100 + 580 * i;
+      ctx.fillStyle = "#364457";
+      ctx.fillRect(left, 964, 560, 9);
+      ctx.fillStyle = i === n ? gold : mint;
+      ctx.fillRect(left, 964, 560 * clamp(s / 10 - i), 9);
+    }
+  }
+  let position = 0;
+  function seek(t) {
+    if (t === undefined) return position;
+    position = Math.min(30, Math.max(0, t));
+    draw(position);
+    return this;
+  }
+  draw(0);
+  window.__timelines = window.__timelines || {};
+  window.__timelines.curve = {
+    duration: () => 30, totalDuration: () => 30, seek, time: seek, totalTime: seek,
+    pause() { return this; }, paused: () => true
+  };
+</script>
+</html>

@@ -335,6 +335,12 @@ class MainWindow(QMainWindow):
             row(self.sizes, self.fps, label("fps", "hint"), wrap=True),
             row(label("背景色", "hint"), None, self.background),
         )
+        from . import hyperframes
+
+        if hyperframes.enabled():
+            content.layout().insertWidget(
+                6, button("＋ HyperFrames 図解（試験）", "hyperframes", self.make_diagram)
+            )
         # The list takes all spare height; the buttons keep their natural size.
         content.layout().setStretchFactor(self.assets, 1)
         return content
@@ -646,6 +652,41 @@ class MainWindow(QMainWindow):
     def scene_finished(self):
         self.scene_dialog.deleteLater()
         self.scene_dialog = None
+
+    def make_diagram(self):
+        from . import hyperframes
+
+        try:
+            hyperframes.tools()
+            require(hyperframes.offline(), "ネットワークを無効にした隔離環境でのみ生成できます")
+            source, _ = QFileDialog.getOpenFileName(
+                self,
+                "点から曲線へ • 同梱の index.html を選択",
+                str(hyperframes.SAMPLE),
+                "HTML (index.html)",
+                options=QFileDialog.Option.DontResolveSymlinks,
+            )
+            if not source:
+                return
+            hyperframes.template(source)
+            target, _ = QFileDialog.getSaveFileName(
+                self,
+                "図解を生成して取り込み • 無音30秒 • 新規保存のみ",
+                "",
+                "動画 (*.mp4)",
+                options=QFileDialog.Option.DontResolveSymlinks | QFileDialog.Option.DontConfirmOverwrite,
+            )
+            if not target:
+                return
+            if not Path(target).suffix:
+                target += ".mp4"
+            project = self.project
+            self.launch(
+                "図解を生成",
+                lambda stop, report: hyperframes.generate(project, source, target, stop, report),
+            )
+        except (OSError, ValueError, KeyError, RuntimeError) as error:
+            self.warn(error)
 
     def import_files(self):
         paths, _ = QFileDialog.getOpenFileNames(self, "素材を取り込む", "", FILTER)
@@ -1355,7 +1396,7 @@ class MainWindow(QMainWindow):
             return
         if job.kind == "静止画":
             self.screen.display(job.result)
-        elif job.kind == "取り込み":
+        elif job.kind in ("取り込み", "図解を生成"):
             for a in job.result:
                 self.found.pop(a.path, None)
             if self.edit(lambda p: p.assets.extend(job.result)):

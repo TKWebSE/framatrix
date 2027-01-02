@@ -1092,14 +1092,28 @@ class MainWindow(QMainWindow):
         if lane < 0:
             return self.message(f"先に「{TITLES[default]}」トラックを追加してください")
         c = Clip(start=self.frame, length=3 * p.fps)
+        trimmed = False
         if text:
             c.text = "字幕を入力"
+            source = self.current
+            if source and not self.timeline.extra and p.tracks[self.lane].kind == "narration":
+                asset = p.assets[source.asset]
+                if asset.speech is not None:
+                    c.text = asset.speech.script
+                    c.start, c.length = source.start, source.length
+                    trimmed = bool(
+                        source.offset or source.length != int(asset.duration * p.fps / source.speed + 1e-6)
+                    )
             c.size, c.y = max(12, round(min(p.width, p.height) / 15)), p.height * 0.32
         else:
             c.asset = i
             if kind != "image":
                 c.length = int(p.assets[i].duration * p.fps + 1e-6)
-        self.edit(lambda work: work.tracks[lane].clips.append(c), (lane, len(p.tracks[lane].clips)))
+        if (
+            self.edit(lambda work: work.tracks[lane].clips.append(c), (lane, len(p.tracks[lane].clips)))
+            and trimmed
+        ):
+            self.message("トリムされた音声のため、元の台本全体を入れました。字幕を調整してください。")
 
     def subtitles(self):
         self.autoplay = False

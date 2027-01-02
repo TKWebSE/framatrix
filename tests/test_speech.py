@@ -60,3 +60,31 @@ def test_reedit_one_clip(editor, engine, tmp_path, monkeypatch):
     click(w, "redo")
     assert w.project.assets[1].speech.script == "別の台本"
     assert (tmp_path / "前.wav").read_bytes() == (tmp_path / "後.wav").read_bytes() == engine.wav
+
+
+def test_caption_uses_only_selected_speech(editor, engine, tmp_path, monkeypatch):
+    w = editor
+    create(w, engine, tmp_path, monkeypatch)
+    lane = w.lane
+
+    def trim(p):
+        c = p.tracks[lane].clips[0]
+        c.start, c.length, c.offset = 15, 12, 0.1
+
+    w.edit(trim, (lane, 0))
+    settle(w)
+    click(w, "addText")
+    assert (w.current.start, w.current.length, w.current.text) == (15, 12, SCRIPT)
+    assert "トリム" in w.status.text()
+    click(w, "undo")
+    assert not w.project.tracks[0].clips
+    click(w, "redo")
+    assert w.project.tracks[0].clips[0].text == SCRIPT
+    path = tmp_path / "字幕.fmx"
+    storage.save(w.project, path)
+    assert storage.load(path) == w.project
+    click(w, "addText")
+    assert w.current.text == "字幕を入力"
+    w.edit(lambda p: setattr(p.assets[0], "speech", None), (lane, 0))
+    click(w, "addText")
+    assert w.current.text == "字幕を入力"

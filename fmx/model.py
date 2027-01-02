@@ -146,13 +146,21 @@ class Track:
     muted: bool = False
 
 
-TITLES = dict(subtitle="字幕", overlay="オーバーレイ", video="映像", narration="ナレーション", bgm="BGM")
+TITLES = dict(
+    subtitle="字幕",
+    overlay="オーバーレイ",
+    video="映像",
+    narration="ナレーション",
+    bgm="BGM",
+    se="SE（効果音）",
+)
 KINDS = dict(
     subtitle=("text",),
     video=("image", "video"),
     overlay=("image", "video"),
     narration=("audio",),
     bgm=("audio",),
+    se=("audio",),
 )
 
 
@@ -174,10 +182,17 @@ class Project:
     fps: int = 30
     background: str = "#101218"
     assets: list[Asset] = field(default_factory=list)
-    tracks: list[Track] = field(default_factory=lambda: [Track(k, v) for k, v in TITLES.items()])
+    tracks: list[Track] = field(
+        default_factory=lambda: [Track(k, v) for k, v in TITLES.items() if k != "se"]
+    )
 
     font_credit: Credit = field(default_factory=Credit)
     promotion: Promotion | None = None
+
+    @classmethod
+    def fresh(cls, **kwargs):
+        """New editor projects include SE. Leave existing five-lane layouts intact."""
+        return cls(tracks=[Track(k, v) for k, v in TITLES.items()], **kwargs)
 
     @property
     def duration(self):

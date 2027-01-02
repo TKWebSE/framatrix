@@ -419,12 +419,12 @@ def test_space_plays_after_clicking_a_button_or_check_box(window, dialogs, monke
 def test_ui_manage_tracks_zoom_and_retime(window):
     w = window
     click(w, "addTrack")
-    assert len(w.project.tracks) == 6 and w.project.tracks[0].kind == "video"
+    assert len(w.project.tracks) == 7 and w.project.tracks[0].kind == "video"
     click(w, "trackDown")
     assert w.project.tracks[1].kind == "video"
     click(w, "trackUp")
     click(w, "removeTrack")
-    assert len(w.project.tracks) == 5 and w.project.tracks[0].kind == "subtitle"
+    assert len(w.project.tracks) == 6 and w.project.tracks[0].kind == "subtitle"
     click(w, "addText")
     assert w.current.length == 90
     zoom = w.findChild(QSlider, "zoom")

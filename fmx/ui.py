@@ -123,7 +123,7 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.copied_clips = None
-        self.history = History(Project())
+        self.history = History(Project.fresh())
         self.saved, self.path = self.project, None
         self.managed_area = None
         self.file_revision = None

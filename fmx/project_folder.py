@@ -22,6 +22,18 @@ def initial_folder():
     return export_path.initial_folder()
 
 
+def dialog_start(path=None, *, writing):
+    """Use the current valid project folder, otherwise the OS Videos folder."""
+    if path is not None:
+        try:
+            folder = storage.local(Path(path).parent)
+            if export_path.accessible(folder, writing=writing):
+                return folder
+        except (OSError, ValueError):
+            pass
+    return export_path.initial_folder() if writing else export_path.initial_folder(writing=False)
+
+
 def initial_name():
     return datetime.now().strftime("Project-%Y%m%d-%H%M%S")
 

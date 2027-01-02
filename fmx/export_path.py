@@ -67,11 +67,11 @@ def accessible(folder, *, writing):
     return True
 
 
-def initial_folder():
+def initial_folder(*, writing=True):
     # Check the path and local drive first, before any filesystem lookup.
     try:
         folder = storage.local(movies_folder())
-        if accessible(folder, writing=True):
+        if accessible(folder, writing=writing):
             return folder
     except (OSError, ValueError):
         pass

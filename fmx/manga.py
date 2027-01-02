@@ -243,7 +243,7 @@ def _compose(draft, project, root, audio, character=None):
     validate(project)
 
 
-def build(draft, folder, engine, report, *, direction=auto_layout.PORTRAIT):
+def build(draft, folder, engine, report, *, direction=auto_layout.PORTRAIT, background=None):
     """Finish validation and synthesis before creating a unique private output folder."""
     width, height = auto_layout.dimensions(direction)
     parent = storage.local(folder)
@@ -285,6 +285,9 @@ def build(draft, folder, engine, report, *, direction=auto_layout.PORTRAIT):
     created = []
     try:
         _compose(draft, project, root, audio, character)
+        from .background_audio import place
+
+        place(project, background)
         text, warnings = credits.report(project)
         if warnings:
             text += (

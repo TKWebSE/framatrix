@@ -296,7 +296,9 @@ def compose(draft, catalog, assets, shots, audio, root, *, direction=auto_layout
     return project, outputs
 
 
-def build(draft, profiles, folder, engine, report, *, silent, direction=auto_layout.PORTRAIT):
+def build(
+    draft, profiles, folder, engine, report, *, silent, direction=auto_layout.PORTRAIT, background=None
+):
     auto_layout.dimensions(direction)
     require(type(silent) is bool)
     catalog = check_draft(draft, profiles, ready=True, silent=silent)
@@ -325,6 +327,9 @@ def build(draft, profiles, folder, engine, report, *, silent, direction=auto_lay
         check_owner()
         project, outputs = compose(draft, catalog, assets, shots, audio, root, direction=direction)
         path = root / "project.fmx"
+        from .background_audio import place
+
+        place(project, background)
         text, warnings = credits.report(project)
         if warnings:
             text += f"\n\n【下書き】公開前のクレジット等の要確認: {len(warnings)} 件。"

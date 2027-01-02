@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 
 from . import auto_layout, characters, export_path, story, voice_art, voice_start, voicevox
 from .controls import button, combo, label, row
+from .drop_files import FileDrop
 from .manga_dialog import FORMATS
 from .model import require
 
@@ -84,10 +85,11 @@ def review_image(path):
     return str(local), image, digest
 
 
-def pick_image(parent, expression):
-    path, _ = QFileDialog.getOpenFileName(
-        parent, "利用が許可されたローカル画像を選択", "", PICK, options=NO_LINK
-    )
+def pick_image(parent, expression, path=None):
+    if path is None:
+        path, _ = QFileDialog.getOpenFileName(
+            parent, "利用が許可されたローカル画像を選択", "", PICK, options=NO_LINK
+        )
     if not path:
         return None
     local, image, digest = review_image(path)
@@ -178,6 +180,18 @@ class ProfileEditor(QDialog):
         layout.addWidget(hint("画像はコピーせず、元のローカルパスとSHA-256を記録。標準＋3表情まで。"))
         self.status = hint("")
         layout.addWidget(self.status)
+        self.base_drop = FileDrop(
+            self.findChild(QPushButton, "characterBaseImage"),
+            FORMATS,
+            lambda p: self.choose("標準", p),
+            self.status.setText,
+        )
+        self.variant_drop = FileDrop(
+            self.findChild(QPushButton, "characterVariantImage"),
+            FORMATS,
+            lambda p: self.choose(self.variant.text().strip(), p),
+            self.status.setText,
+        )
         finish_buttons(self, layout, self.save, "Character")
         self.refresh()
 
@@ -192,13 +206,13 @@ class ProfileEditor(QDialog):
         for ref in self.images:
             self.images_list.addItem(f"{ref.expression} | {ref.path} | SHA-256 {ref.digest[:12]}…")
 
-    def choose(self, expression):
+    def choose(self, expression, path=None):
         try:
             characters.plain(expression, 30)
             require(expression == "標準" or self.images, "まず標準画像を選んでください。")
             index = next((i for i, ref in enumerate(self.images) if ref.expression == expression), None)
             require(index is not None or len(self.images) < characters.MAX_VARIANTS, "合計4表情までです。")
-            result = pick_image(self, expression)
+            result = pick_image(self, expression, path)
             if result is None:
                 return
             ref, image = result
@@ -211,6 +225,7 @@ class ProfileEditor(QDialog):
             self.refresh()
         except ERRORS as error:
             self.status.setText(error_text(error))
+            return False
 
     def review_image(self):
         index = self.images_list.currentRow()
@@ -278,6 +293,7 @@ class SceneEditor(QDialog):
         if current:
             self.expression.setCurrentIndex(self.expression.findData(current.expression))
         self.seconds = QSpinBox()
+        self.seconds.lineEdit().setAcceptDrops(False)
         self.seconds.setObjectName("storySeconds")
         self.seconds.setRange(2, 20)
         self.seconds.setValue(current.seconds if current else 7)
@@ -305,6 +321,12 @@ class SceneEditor(QDialog):
         layout.addWidget(self.line, 1)
         self.status = hint("")
         layout.addWidget(self.status)
+        self.bg_drop = FileDrop(
+            self.findChild(QPushButton, "storyBackground"),
+            FORMATS,
+            self.set_background,
+            self.status.setText,
+        )
         finish_buttons(self, layout, self.save, "StoryScene")
 
     def expressions(self):
@@ -315,14 +337,18 @@ class SceneEditor(QDialog):
                 self.expression.addItem(ref.expression, ref.expression)
 
     def choose_bg(self):
+        self.set_background(None)
+
+    def set_background(self, path):
         try:
-            picked = pick_image(self, "背景")
+            picked = pick_image(self, "背景", path)
             if picked:
                 self.background, _ = picked
                 self.bg_name.setText(self.background.path)
                 self.bg_confirmed = False
         except ERRORS as error:
             self.status.setText(error_text(error))
+            return False
 
     def clear_bg(self):
         self.background = None

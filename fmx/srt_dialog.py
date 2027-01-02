@@ -7,6 +7,7 @@ from PySide6.QtWidgets import QDialog, QFileDialog, QPlainTextEdit, QPushButton,
 
 from . import srt, transcribe
 from .controls import button, combo, label, row
+from .drop_files import FileDrop
 
 FILTER = "SubRip 字幕 (*.srt)"
 IMPORT, EXPORT, AUTO = range(3)
@@ -75,6 +76,8 @@ class SrtDialog(QDialog):
         self.view.setAccessibleName("字幕の下書き")
         self.view.setReadOnly(True)
         self.view.setAcceptDrops(False)
+        self.view.viewport().setAcceptDrops(False)
+        self.file_drop = FileDrop(self.pick, {".srt"}, self.load_srt, self.summary.setText)
         layout.addWidget(self.view)
         self.close_button = button("閉じる", "srtClose", self.reject)
         self.commit = button("", "srtCommit", self.submit)
@@ -89,10 +92,12 @@ class SrtDialog(QDialog):
         path, _ = QFileDialog.getOpenFileName(
             self, "字幕を取り込む", "", FILTER, options=QFileDialog.Option.DontResolveSymlinks
         )
-        if not path:
-            return
-        self.clips = []
-        self.filename.setText("")
+        if path:
+            self.load_srt(path)
+
+    def load_srt(self, path):
+        if self.job or self.mode.currentIndex() != IMPORT:
+            return False
         try:
             self.clips = srt.read(path, self.project)
             name = Path(path).name
@@ -102,7 +107,7 @@ class SrtDialog(QDialog):
         except (ValueError, OSError) as error:
             self.refresh()
             self.summary.setText(str(error))
-            return
+            return False
         self.refresh()
 
     def pick_model(self):

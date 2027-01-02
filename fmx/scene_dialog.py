@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 
 from . import comfyui, scene_prompt
 from .controls import button, combo, label, row, spin
+from .drop_files import IMAGES, FileDrop
 
 GUIDE = (
     "2段階で作ります。① 文章 → 画像（SDXL Turbo）　② 画像 → 約2〜4秒の無音動画（Stable Video Diffusion）\n"
@@ -75,6 +76,7 @@ class SceneDialog(QDialog):
         self.motion = combo([name for name, _ in comfyui.MOTIONS], "sceneMotion")
         self.motion.setCurrentIndex(1)
         self.seed = spin("sceneSeed", 0, 2**31 - 1)
+        self.seed.lineEdit().setAcceptDrops(False)
         self.shuffle = button("変える", "shuffleSeed", self.new_seed, "別の結果にする")
         self.new_seed()
         left.addWidget(row(label("サイズ", "hint"), self.sizes, None))
@@ -117,6 +119,7 @@ class SceneDialog(QDialog):
             "接続未確認：ComfyUI を起動して①を押すと接続とモデルを確認します。", "sceneStatus"
         )
         self.status.setWordWrap(True)
+        self.image_drop = FileDrop(self.pick, IMAGES, self.use_image, self.status.setText)
         layout.addWidget(self.status)
         self.cancel = button("閉じる", "cancelScene", self.reject)
         self.make_image = button("", "makeImage", self.create)
@@ -316,13 +319,17 @@ class SceneDialog(QDialog):
             "画像 (*.png *.jpg *.jpeg *.webp *.bmp)",
             options=QFileDialog.Option.DontResolveSymlinks,
         )
-        if not filename:
-            return
+        if filename:
+            self.use_image(filename)
+
+    def use_image(self, filename):
+        if self.job:
+            return False
         try:
             still = comfyui.load_still(filename, *self.settings()["size"])
         except comfyui.ComfyError as error:
             self.status.setText(str(error))
-            return
+            return False
         self.still, self.footage = still, None
         self.status.setText("選んだ画像の中央を切り抜いて使います。元のファイルは変更しません。")
         self.show_result()

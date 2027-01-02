@@ -10,6 +10,7 @@ from PySide6.QtGui import QColor, QImage
 from fmx import media, preview, render
 from fmx.model import Clip, Key, Project
 from tests.media import channels, probe, rgb_frames, rms
+from tests.test_portrait import faces, speech  # noqa: F401
 
 
 @pytest.fixture
@@ -222,6 +223,110 @@ def test_playback_waits_for_the_next_section_and_goes_on(app, tmp_path, still, m
         wait_until(lambda: window.proxy_range == (10, 25) and window.player.isPlaying(), timeout=30)
         assert not window.waiting
         wait_until(lambda: window.frame >= 12, timeout=30)
+    finally:
+        gate.set()
+        window.close()
+        app.processEvents()
+
+
+def test_replay_does_not_probe_or_build_the_next_uncached_block(app, tmp_path, still, monkeypatch):
+    second = tmp_path / "later.png"
+    second.write_bytes(still.read_bytes())
+    p = Project(width=320, height=180, fps=5, assets=list(map(media.probe, [still, second])))
+    p.tracks[2].clips = [Clip(asset=0, length=50), Clip(asset=1, start=50, length=50)]
+    p.tracks[0].clips = [Clip(text="後半", start=60, length=20)]
+    cache = preview.ProxyCache(tmp_path)
+    calls = []
+    probe_source = media.probe
+    monkeypatch.setattr(media, "probe", lambda path: calls.append(path) or probe_source(path))
+    cache.render_window(p, tmp_path / "one.mp4", 320, 1, 1)
+    assert calls == [str(still)]
+    calls.clear()
+    p.tracks[0].clips[0].text = "後半だけ修正"
+    progress = []
+    *_, first, last = cache.render_window(p, tmp_path / "two.mp4", 320, 10, 1, progress=progress.append)
+    assert (first, last) == (0, 50) and not calls and len(cache.entries) == 1
+    assert progress == [95, 100]
+    cache.render_window(p, tmp_path / "three.mp4", 320, 50, 2)
+    assert calls == [str(second)]
+    # The full export must still independently check both inputs.
+    calls.clear()
+    render.render(p, tmp_path / "out.mp4")
+    assert calls == [str(still), str(second)]
+
+
+def test_window_contains_audio_lead_in_and_lip_neighbours(faces, speech, monkeypatch):  # noqa: F811
+    from copy import deepcopy
+
+    from tests.test_portrait import scene
+
+    p = scene(faces, speech)
+    p.tracks[3].clips[0].start = 310  # Just after the requested window.
+    p.tracks[1].clips[0].start = 250
+    calls = set()
+    monkeypatch.setattr(render, "_probe", lambda path, cached: calls.add(path) or media.probe(path))
+    render._refresh(deepcopy(p), None, window=(210, 300))
+    assert calls == {str(source) for source in (*faces, speech)}
+    p.tracks[1].clips.clear()
+    p.tracks[4].clips = [Clip(asset=4, start=110, length=50)]
+    calls.clear()
+    render._refresh(deepcopy(p), None, window=(210, 300))
+    assert calls == {str(speech)}  # BGM ending 50 frames before the window still feeds the limiter.
+
+
+def test_window_timeout_and_cancel_leave_no_output(app, tmp_path, monkeypatch):
+    p = Project(width=320, height=180, fps=5)
+    p.tracks[0].clips = [Clip(text="字幕", length=12)]
+    cache = preview.ProxyCache(tmp_path)
+    target = tmp_path / "preview.mp4"
+    original = preview._segment
+
+    def expire(p, path, start, end, w, cancel, progress):
+        original(p, path, start, end, w, cancel, progress)
+        cancel.deadline = 0
+
+    monkeypatch.setattr(preview, "_segment", expire)
+    with pytest.raises(ValueError, match="120 秒.*画質"):
+        cache.render_window(p, target, 320, 0, 1)
+    assert not cache.entries and not list(tmp_path.iterdir())
+    stop = Event()
+    stop.set()
+    with pytest.raises(render.Cancelled):
+        cache.render_window(p, target, 320, 0, 1, stop)
+    assert not list(tmp_path.iterdir())
+
+
+def test_paused_seek_replaces_queued_still_and_rejects_late_result(app, monkeypatch):
+    from fmx.ui import MainWindow
+    from tests.test_ui import settle, wait_until
+
+    window = MainWindow()
+    gate = Event()
+    calls = []
+    original = window.still_renderer.frame
+
+    def held(p, n, width, stop):
+        calls.append(n)
+        if n == 0:
+            assert gate.wait(15)
+            return QImage(1, 1, QImage.Format.Format_RGB32)  # Completed after cancellation.
+        return original(p, n, width, stop)
+
+    monkeypatch.setattr(window.still_renderer, "frame", held)
+    p = Project(width=320, height=180, fps=5)
+    p.tracks[0].clips = [Clip(text="最新の位置", length=40)]
+    try:
+        window.replace(p)
+        assert window.timer.interval() == 0
+        wait_until(lambda: bool(calls))
+        window.seek(10)
+        wait_until(lambda: window.pending is not None)
+        window.seek(20)
+        wait_until(lambda: not window.timer.isActive())
+        gate.set()
+        settle(window)
+        assert calls == [0, 20]
+        assert window.frame == 20 and window.screen.image.width() == 320
     finally:
         gate.set()
         window.close()

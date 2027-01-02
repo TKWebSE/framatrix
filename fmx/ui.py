@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import clip_actions, credits, demo, media, render, storage
+from . import clip_actions, credits, demo, media, project_folder, render, storage
 from .controls import Inspector, Screen, button, combo, label, row, spin
 from .export_path import mp4_destination, suggest_mp4
 from .manga_dialog import MangaDialog
@@ -531,7 +531,14 @@ class MainWindow(QMainWindow):
             return
         dialog = ModeDialog(self)
         if dialog.exec():
-            self.replace(dialog.project)
+            try:
+                path, revision = project_folder.create(
+                    dialog.parent_folder.text(), dialog.name.text(), dialog.project
+                )
+                self.replace(dialog.project, path, revision)
+                self.message(f"新しいプロジェクトフォルダを作成しました   {path.parent}")
+            except (ValueError, OSError) as error:
+                self.warn(error)
         dialog.deleteLater()
 
     def open(self):
@@ -549,7 +556,8 @@ class MainWindow(QMainWindow):
         initial = ""
         options = QFileDialog.Option.DontConfirmOverwrite
         if ext == ".mp4":
-            initial = suggest_mp4()
+            area = project_folder.for_project(self.path)
+            initial = suggest_mp4(area.directory("exports") if area else None)
             options |= QFileDialog.Option.DontResolveSymlinks
         name, _ = QFileDialog.getSaveFileName(self, title, initial, pattern, options=options)
         if not name:
@@ -698,6 +706,18 @@ class MainWindow(QMainWindow):
             self.import_paths(paths)
 
     def import_paths(self, paths):
+        try:
+            area = project_folder.for_project(self.path)
+        except (ValueError, OSError) as error:
+            self.warn(error)
+            return
+        copy = area is not None and self.ask(
+            "素材をプロジェクトの assets フォルダにコピーしますか？\n"
+            "はい：コピーして使用（元ファイルはそのまま）\n"
+            "いいえ：従来通り元の場所を参照"
+        )
+        project = self.project
+
         def inspect(stop, report):
             assets = []
             for i, path in enumerate(paths):
@@ -705,6 +725,11 @@ class MainWindow(QMainWindow):
                     raise render.Cancelled()
                 assets.append(media.probe(path))
                 report((i + 1) * 100 // len(paths))
+            if copy:
+                for i, asset in enumerate(assets):
+                    if stop.is_set():
+                        raise render.Cancelled()
+                    assets[i] = project_folder.copy_asset(area, project, asset, stop)
             return assets
 
         self.launch("取り込み", inspect)

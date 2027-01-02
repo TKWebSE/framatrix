@@ -309,13 +309,15 @@ class Engine:
         return wav
 
 
-def generate(engine, project, frame, lane, text, style_id, filename, credit=None):
+def generate(engine, project, frame, lane, text, style_id, filename, credit=None, *, guard=None):
     """Validate the complete edit before publishing a new file. Never overwrite."""
     try:
         path = storage.local(filename)
         require(path.suffix.lower() == ".wav", "保存先には .wav を指定してください。")
         require(not path.exists(), "同名ファイルがあります。別の名前を指定してください。")
         require(all(Path(a.path) != path for a in project.assets), "既存素材と別の名前を指定してください。")
+        if guard is not None:
+            guard()
         wav = engine.synthesize(text, style_id)
         seconds = duration(wav)
         length = (len(wav) - 44) * project.fps // (2 * RATE)
@@ -334,12 +336,16 @@ def generate(engine, project, frame, lane, text, style_id, filename, credit=None
         trial = History(project)
         trial.apply(place)
         engine.checkpoint()
+        if guard is not None:
+            guard()
         with storage.output(project, path, ".wav", False) as partial:
             with storage.scratch_writer(partial) as out:
                 out.write(wav)
                 out.flush()
                 os.fsync(out.fileno())
             engine.checkpoint()
+            if guard is not None:
+                guard()
         return place, (lane, len(trial.project.tracks[lane].clips) - 1)
     except FileExistsError:
         raise VoiceError("保存中に同名ファイルが作成されました。別の名前を指定してください。") from None

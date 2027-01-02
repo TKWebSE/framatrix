@@ -106,10 +106,17 @@ def decode_png(raw, size):
     return result
 
 
-def images(info, keys, deadline=float("inf"), load=image):
+def images(info, keys, deadline=float("inf"), reader=None):
     if not isinstance(info, dict):
-        return {}
-    portrait = load(info.get("portrait"), 256)
+        return Artwork({key: (None, None) for key in keys}, dict.fromkeys(keys, BAD_IMAGE))
+
+    def read(value, size):
+        if reader is None:
+            return image(value, size), ""
+        return reader.load(value, size)
+
+    portrait, shared_issue = read(info.get("portrait"), 256)
+    issues = dict.fromkeys(keys, shared_issue)
     records = info.get("style_infos")
     valid = {}
     if isinstance(records, list) and len(records) <= 1024:
@@ -124,10 +131,17 @@ def images(info, keys, deadline=float("inf"), load=image):
                 or counts[record["id"]] != 1
             ):
                 continue
-            icon = load(record.get("icon"), 96)
-            specific = load(record.get("portrait"), 256)
+            icon, icon_issue = read(record.get("icon"), 96)
+            specific, portrait_issue = read(record.get("portrait"), 256)
+            # Keep errors even when alternate pixels are available. A transport
+            # failure is retryable and must not be masked by a validation warning.
+            problems = (icon_issue, portrait_issue, shared_issue)
+            issues[record["id"]] = next(
+                (x for x in problems if x and x != BAD_IMAGE),
+                BAD_IMAGE if any(problems) else "",
+            )
             valid[record["id"]] = (icon or specific or portrait, specific or portrait or icon)
-    return {key: valid.get(key, (portrait, portrait)) for key in keys}
+    return Artwork({key: valid.get(key, (portrait, portrait)) for key in keys}, issues)
 
 
 def resource_path(value):
@@ -182,7 +196,6 @@ class ArtReader:
         self.engine = engine
         self.budget = budget
         self.cache = {}
-        self.issue = ""
 
     def request(self, path, *, png=False):
         self.engine.checkpoint()
@@ -204,9 +217,7 @@ class ArtReader:
         path = resource_path(value)
         if path is None:
             result = image(value, size)
-            if result is None and value is not None:
-                self.issue = BAD_IMAGE
-            return result
+            return result, BAD_IMAGE if result is None and value is not None else ""
         key = (path, size)
         if key in self.cache:
             return self.cache[key]
@@ -215,22 +226,21 @@ class ArtReader:
             result = (
                 decode_png(raw, size) if hashlib.sha256(raw).hexdigest() == path.rsplit("/", 1)[1] else None
             )
-            if result is None:
-                self.issue = BAD_IMAGE
+            issue = BAD_IMAGE if result is None else ""
         except voicevox.VoiceError as error:
             self.engine.checkpoint()
-            self.issue = reason(error)
+            issue = reason(error)
             result = None
-        self.cache[key] = result
-        return result
+        self.cache[key] = result, issue
+        return result, issue
 
 
 class Artwork(dict):
     """Keep a safe failure category alongside optional pixels, never the response."""
 
-    def __init__(self, pairs, issue):
+    def __init__(self, pairs, issues):
         super().__init__(pairs)
-        self.issue = issue
+        self.issues = issues
 
 
 def group_art(engine, budget, uuid, keys, prefer=None):
@@ -243,14 +253,10 @@ def group_art(engine, budget, uuid, keys, prefer=None):
         # replies already contain the artwork, so retain it without extra GETs.
         if prefer in keys and isinstance(info, dict) and resource_path(info.get("portrait")):
             keys = {prefer}
-        result = images(info, keys, budget.deadline, reader.load)
-        # images() substitutes the available portrait for a missing icon (and
-        # vice versa). A substitute must not hide a transient transport error.
-        issue = reader.issue or ("" if isinstance(info, dict) else BAD_IMAGE)
-        return Artwork(result, issue)
+        return images(info, keys, budget.deadline, reader)
     except voicevox.VoiceError as error:
         engine.checkpoint()
-        return Artwork({key: (None, None) for key in keys}, reason(error))
+        return Artwork({key: (None, None) for key in keys}, dict.fromkeys(keys, reason(error)))
 
 
 def catalog(engine, report=lambda _: None, max_groups=None):
@@ -310,10 +316,10 @@ def catalog(engine, report=lambda _: None, max_groups=None):
                 result = future.result()
                 art.update(result)
                 for key, (icon, portrait) in result.items():
-                    issue = getattr(result, "issue", "")
+                    issue = result.issues.get(key, "")
                     if icon is None and portrait is None:
                         issues[key] = issue or NO_IMAGE
-                    elif issue and issue != BAD_IMAGE:
+                    elif issue:
                         issues[key] = issue
                 report(done * 100 // len(jobs))
     engine.checkpoint()
@@ -337,7 +343,7 @@ def selected_art(engine, choice):
         return choice
     art = group_art(engine, ArtBudget(monotonic() + 6), choice.uuid, {choice.key})
     icon, portrait = art.get(choice.key, (None, None))
-    issue = art.issue or ("" if portrait or icon else NO_IMAGE)
+    issue = art.issues.get(choice.key) or ("" if portrait or icon else NO_IMAGE)
     return replace(choice, icon=icon or choice.icon, portrait=portrait or choice.portrait, issue=issue)
 
 

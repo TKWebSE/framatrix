@@ -531,3 +531,17 @@ def test_voice_button_uses_only_approved_current_pixels(editor, engine):
     assert b.icon().cacheKey() == default and not d.use_icon.isChecked()
     assert d.credit.text() == "VOICEVOX:テスト話者"
     assert not editor.project.assets
+
+
+def test_substitute_keeps_validation_warning_local_to_the_affected_style(editor, engine):
+    engine.art["style_infos"][0]["icon"] = "not a valid image"
+    click(editor, "voicevox")
+    d = editor.voice_dialog
+    wait_until(lambda: d.job is None)
+    d.script.setPlainText(SCRIPT)
+    assert d.choices[0].icon and d.choices[0].portrait  # Both use the valid shared portrait.
+    assert "ハッシュ" in d.status.text() and d.generate.isEnabled()
+    assert d.choices[0].prefetched  # No automatic retry on a validation failure.
+    d.styles.setCurrentIndex(1)
+    assert not d.choices[1].issue and "ハッシュ" not in d.status.text()
+    assert d.generate.isEnabled() and all(call[0] == "GET" for call in engine.calls)

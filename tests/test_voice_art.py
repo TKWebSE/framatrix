@@ -230,7 +230,7 @@ def test_parallel_catalog_preserves_choice_order(monkeypatch):
         assert child.stopped is engine.stopped and child is not engine
         assert budget.remaining <= voice_art.ART_TOTAL
         barrier.wait()
-        return {key: (None, None) for key in keys}
+        return voice_art.Artwork({key: (None, None) for key in keys}, {})
 
     monkeypatch.setattr(voice_art, "group_art", group)
     choices = voice_art.catalog(engine, progress.append)
@@ -258,7 +258,7 @@ def test_initial_url_preloads_only_representative_style(monkeypatch):
     calls = []
     info = {"portrait": portrait, "style_infos": [{"id": 3, "icon": one}, {"id": 1, "icon": two}]}
     monkeypatch.setattr(voice_art.ArtReader, "request", lambda *_: json.dumps(info).encode())
-    monkeypatch.setattr(voice_art.ArtReader, "load", lambda _, value, size: calls.append(value))
+    monkeypatch.setattr(voice_art.ArtReader, "load", lambda _, value, size: (calls.append(value), ""))
     result = voice_art.group_art(
         voicevox.Engine(),
         voice_art.ArtBudget(float("inf")),

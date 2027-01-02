@@ -62,7 +62,6 @@ def check_draft(draft, profiles, *, ready=False, silent=True):
         )
         require(type(scene.seconds) is int and 2 <= scene.seconds <= 20, f"場面{i}は2〜20秒です。")
         if ready:
-            require(p.confirmed, f"場面{i}のキャラクター画像の利用条件を確認してください。")
             require(silent or p.voice is not None, f"場面{i}の話者を登録するか無音を選んでください。")
         if scene.companion_id is not None:
             characters.identity(scene.companion_id)
@@ -73,12 +72,10 @@ def check_draft(draft, profiles, *, ready=False, silent=True):
             c = catalog[scene.companion_id]
             ref = c.images[0]
             images.add((ref.path, ref.digest, c.notice))
-            require(not ready or c.confirmed, f"場面{i}の同席画像の利用条件を確認してください。")
         require(type(scene.background_confirmed) is bool)
         if scene.background is not None:
             characters.check_image(scene.background)
             require(scene.background.expression == "背景")
-            require(not ready or scene.background_confirmed, f"場面{i}の背景利用条件を確認してください。")
             images.add((scene.background.path, scene.background.digest, ""))
     require(len(images) <= MAX_IMAGES, "短編テンプレートの使用画像は5種までです。")
     return catalog
@@ -153,7 +150,7 @@ def verify(ref):
     return path
 
 
-def image_asset(ref, notice):
+def image_asset(ref, notice, confirmed=False):
     with characters.image_snapshot(ref.path) as (path, digest, snapshot):
         require(digest == ref.digest, "確認後に画像が変更されました。素材を選び直してください。")
         asset = media.probe(snapshot)
@@ -161,7 +158,8 @@ def image_asset(ref, notice):
         media.run("ffmpeg", ["-xerror", *media.input_args(snapshot), "-frames:v", "1", "-f", "null", "-"])
     verify(ref)
     asset.path = str(path)
-    asset.credit = Credit(notice=notice, confirmed=True)
+    # Record a confirmation only where the user made one for this exact image and credit.
+    asset.credit = Credit(notice=notice, confirmed=confirmed is True)
     asset.image_digest = ref.digest
     return asset
 
@@ -169,24 +167,26 @@ def image_asset(ref, notice):
 def visuals(draft, catalog, engine):
     assets, refs, indexes = [], [], {}
 
-    def add(ref, notice=""):
+    def add(ref, notice="", confirmed=False):
         engine.checkpoint()
         key = (ref.path, ref.digest, notice)
         if key not in indexes:
             indexes[key] = len(assets)
-            assets.append(image_asset(ref, notice))
+            assets.append(image_asset(ref, notice, confirmed))
             refs.append(ref)
         return indexes[key]
 
     shots = []
     for scene in draft.scenes:
         p = catalog[scene.speaker_id]
-        main = add(chosen_expression(p, scene.expression), p.notice)
+        main = add(chosen_expression(p, scene.expression), p.notice, p.confirmed)
         side = None
         if scene.companion_id is not None:
             c = catalog[scene.companion_id]
-            side = add(c.images[0], c.notice)
-        back = add(scene.background) if scene.background is not None else None
+            side = add(c.images[0], c.notice, c.confirmed)
+        back = (
+            add(scene.background, "", scene.background_confirmed) if scene.background is not None else None
+        )
         shots.append((main, side, back))
     return assets, refs, shots
 
@@ -296,9 +296,9 @@ def compose(draft, catalog, assets, shots, audio, root, *, direction=auto_layout
     return project, outputs
 
 
-def build(draft, profiles, folder, engine, report, *, confirmed, silent, direction=auto_layout.PORTRAIT):
+def build(draft, profiles, folder, engine, report, *, silent, direction=auto_layout.PORTRAIT):
     auto_layout.dimensions(direction)
-    require(confirmed is True and type(silent) is bool, "使用する素材と利用条件を確認してください。")
+    require(type(silent) is bool)
     catalog = check_draft(draft, profiles, ready=True, silent=silent)
     parent = storage.local(folder)
     parent_owner = characters.directory_identity(parent)

@@ -151,6 +151,8 @@ class Promotion:
     genre: str
     work_url: str
     referral: str
+    # Files from before the switch always showed the advertising label. Keep that for them.
+    advert: bool = True
 
 
 @dataclass
@@ -229,15 +231,20 @@ def check_public_url(value):
 
 
 def validate_promotion(promo):
-    require(type(promo) is Promotion)
-    for value, limit in ((promo.title, 24), (promo.genre, 16)):
-        string(value, limit)
-        require(
-            value.strip() and value.replace("　", " ").isprintable(),
-            "作品名とジャンルを入力してください。",
-        )
+    require(type(promo) is Promotion and type(promo.advert) is bool)
+    string(promo.title, 24)
+    require(
+        promo.title.strip() and promo.title.replace("　", " ").isprintable(), "作品名を入力してください。"
+    )
+    # The genre is optional metadata. It is never read aloud on its own.
+    string(promo.genre, 16)
+    require(
+        not promo.genre or promo.genre.replace("　", " ").isprintable(), "ジャンルに制御文字は使えません。"
+    )
     check_public_url(promo.work_url)
     check_public_url(promo.referral)
+    # A referral link is a rewarded introduction. It must never be published as non-advertising.
+    require(promo.advert or not promo.referral, "紹介リンクがあるときは広告・PRとして表示してください。")
 
 
 def validate_credit(c):

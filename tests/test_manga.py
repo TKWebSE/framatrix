@@ -15,7 +15,6 @@ def draft(still):
         "物語",
         manga.DEFAULT_LINES,
         (str(still),),
-        True,
         "",
         "",
         None,
@@ -58,7 +57,7 @@ def test_readable_lines():
 
 
 def test_saved_draft_protects_images(draft, tmp_path, still):
-    template, path = manga.build(draft, tmp_path, voicevox.Engine(), lambda _: None)
+    template, path = manga.build(replace(draft, advert=True), tmp_path, voicevox.Engine(), lambda _: None)
     saved = storage.load(path)
     assert saved == template
     assert "紹介URL未入力" in credits.report(saved)[0]
@@ -101,6 +100,7 @@ def test_shots_reuse_verified_image_even_if_original_changes(draft, tmp_path, st
     from tests.media import rgb_frames
 
     project, _ = manga.build(draft, tmp_path, voicevox.Engine(), lambda _: None)
+    project.assets[0].credit = replace(project.assets[0].credit, confirmed=True)
     project.width, project.height = 160, 90
     project.tracks = [project.tracks[2]]
     project.tracks[0].clips = [Clip(start=n, asset=0, length=10) for n in (0, 10, 20)]
@@ -124,3 +124,42 @@ def test_tampered_project_cannot_allocate_unlimited_snapshots(draft, tmp_path):
     template.assets *= 6
     with pytest.raises(ValueError, match="5枚"):
         storage.project_bytes(template)
+
+
+def test_advert_label_only_for_adverts(draft, tmp_path):
+    """#136: plain introductions carry no advertising label; rewarded ones always do."""
+    plain, path = manga.build(draft, tmp_path, voicevox.Engine(), lambda _: None)
+    texts = [c.text for t in plain.tracks for c in t.clips]
+    assert not any("広告" in text for text in texts)
+    report, warnings = credits.report(plain)
+    assert (
+        report.startswith("【作品情報】")
+        and "広告" not in report
+        and "紹介 URL が未入力です" not in warnings
+    )
+    assert storage.load(path).promotion.advert is False
+    assert not plain.assets[0].credit.confirmed  # #138: never recorded as confirmed without a person
+    ad, _ = manga.build(replace(draft, advert=True), tmp_path, voicevox.Engine(), lambda _: None)
+    assert any("広告" in c.text for t in ad.tracks for c in t.clips)
+    assert "【広告・アフィリエイト】" in credits.report(ad)[0]
+    referral = replace(draft, referral="https://example.com/ref")
+    with pytest.raises(ValueError, match="広告"):
+        manga.build(referral, tmp_path, voicevox.Engine(), lambda _: None)
+
+
+def test_genre_is_optional_and_never_spoken(draft, tmp_path):
+    """#140: the genre is optional metadata; the script does not announce it."""
+    assert not any("ジャンルは" in line for line in manga.DEFAULT_LINES)
+    project, _ = manga.build(replace(draft, genre=""), tmp_path, voicevox.Engine(), lambda _: None)
+    assert project.promotion.genre == ""
+    assert "『空の庭』" in credits.report(project)[0]
+
+
+def test_older_promotion_keeps_its_advert_label(draft, tmp_path):
+    import json
+
+    project, path = manga.build(replace(draft, advert=True), tmp_path, voicevox.Engine(), lambda _: None)
+    record = json.loads(path.read_bytes())
+    # Labelled promotions are written exactly as older builds wrote them.
+    assert "advert" not in record["promotion"]
+    assert storage.load(path).promotion.advert is True

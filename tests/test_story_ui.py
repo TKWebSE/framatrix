@@ -48,8 +48,8 @@ def register(dialog, monkeypatch, name, path, voice_index=0):
             assert not d.voice.itemIcon(voice_index).isNull()
         choose(monkeypatch, "getOpenFileName", path)
         click(d, "characterBaseImage", wait=False)
-        assert not d.confirmed.isChecked()
-        d.confirmed.setChecked(True)
+        # Adding an image asks for no checkbox; it is recorded as unconfirmed (#138).
+        assert not d.rights
         click(d, "saveCharacter", wait=False)
 
     modal(dialog, "newStoryCharacter", ProfileEditor, fill)
@@ -64,7 +64,7 @@ def add_scene(dialog, monkeypatch, actor, companion, bg=None):
         if bg is not None:
             choose(monkeypatch, "getOpenFileName", bg)
             click(d, "storyBackground", wait=False)
-            d.bg_rights.setChecked(True)
+            assert not d.bg_confirmed
         click(d, "saveStoryScene", wait=False)
 
     modal(dialog, "newStoryScene", SceneEditor, fill)
@@ -103,9 +103,8 @@ def test_generic_short_story_from_main_window(window, monkeypatch, tmp_path, eng
     d.tabs.setCurrentIndex(1)
     add_scene(d, monkeypatch, 0, 2, bg)
     add_scene(d, monkeypatch, 1, 0)
-    assert d.scene_list.count() == 2 and not d.generate.isEnabled()
-    d.confirmed.setChecked(True)
-    assert d.generate.isEnabled()
+    # No standing permission checkbox: generation is ready once the scenes are (#138).
+    assert d.scene_list.count() == 2 and d.generate.isEnabled()
     folder = tmp_path / "generated"
     folder.mkdir()
     videos = tmp_path / "Videos"
@@ -174,7 +173,6 @@ def test_narrated_story_ui_uses_selected_character_voice(window, monkeypatch, tm
     add_scene(d, monkeypatch, 0, 0)
     add_scene(d, monkeypatch, 1, 0)
     d.silent.setChecked(False)
-    d.confirmed.setChecked(True)
     folder = tmp_path / "narrated"
     folder.mkdir()
     monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a, **kw: str(folder))
@@ -212,7 +210,7 @@ def test_long_multiline_credit_survives_library_editor(window, monkeypatch, tmp_
     def rename(p):
         assert p.notice.toPlainText() == notice
         p.name.setText("キャラ改")
-        assert p.confirmed.isChecked()
+        assert p.rights
         click(p, "saveCharacter", wait=False)
 
     modal(d, "editStoryCharacter", ProfileEditor, rename)
@@ -220,7 +218,7 @@ def test_long_multiline_credit_survives_library_editor(window, monkeypatch, tmp_
 
     def edit(p):
         p.notice.setPlainText(notice + "追加")
-        assert not p.confirmed.isChecked()
+        assert not p.rights
         click(p, "saveCharacter", wait=False)
 
     d.profile_list.setCurrentRow(0)
@@ -256,12 +254,10 @@ def test_story_landscape_selection_reuses_library_and_script(window, monkeypatch
     register(d, monkeypatch, "キャラB", b)
     d.tabs.setCurrentIndex(1)
     add_scene(d, monkeypatch, 0, 2)
-    d.confirmed.setChecked(True)
     before = d.draft()
     d.direction.setCurrentIndex(1)
-    assert d.direction.currentData() == "landscape" and not d.confirmed.isChecked()
+    assert d.direction.currentData() == "landscape"
     assert d.draft() == before and len(d.profiles) == 2
-    d.confirmed.setChecked(True)
     assert d.grab(QRect(0, 0, d.width(), 220)).save(str(tmp_path / "story-direction-ui.png"))
     monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *_a, **_kw: str(tmp_path))
     click(d, "generateStory", wait=False)
@@ -283,7 +279,6 @@ def test_story_catalog_failure_stale_voice_and_retry_gate(window, monkeypatch, t
     d.tabs.setCurrentIndex(1)
     add_scene(d, monkeypatch, 0, 0)
     d.silent.setChecked(False)
-    d.confirmed.setChecked(True)
     assert d.voice_ready and d.generate.isEnabled()
     profiles, draft = d.profiles, d.draft()
     monkeypatch.setattr(
@@ -311,7 +306,7 @@ def test_story_catalog_failure_stale_voice_and_retry_gate(window, monkeypatch, t
     assert d.voice_ready and not d.generate.isEnabled()
     assert "現在の一覧にありません" in d.status.text()
     d.create()
-    assert d.profiles == profiles and d.draft() == draft and d.confirmed.isChecked()
+    assert d.profiles == profiles and d.draft() == draft
     engine.speakers[0]["styles"][0]["name"] = original_style
     click(d, "storyLoadVoices", wait=False)
     wait_until(lambda: d.job is None)

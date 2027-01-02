@@ -94,8 +94,11 @@ def test_cancel_edit_and_project_dialog(editor, monkeypatch, tmp_path, clock):  
     click(editor, "exportVideo")
     assert not list(tmp_path.iterdir()) and editor.job is None
     click(editor, "exportVideo")
-    assert initial == [
-        str(tmp_path),
+    assert Path(initial[0]).parent == tmp_path
+    from fmx.project_save_path import UNTITLED
+
+    assert Path(initial[0]).name.endswith(f"_{UNTITLED}.fmx")
+    assert initial[1:] == [
         str(tmp_path / "20261229_174751.mp4"),
         str(tmp_path / "20261229_174751_001.mp4"),
     ]

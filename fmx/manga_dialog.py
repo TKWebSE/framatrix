@@ -260,6 +260,7 @@ class MangaDialog(QDialog):
         self.direction.currentIndexChanged.connect(self.update_previews)
         self.silent.toggled.connect(self.update_controls)
         self.advert.toggled.connect(self.choose_advert)
+        self.character.currentIndexChanged.connect(self.character_changed)
         self.styles.currentIndexChanged.connect(self.selection_changed)
         self.template.currentIndexChanged.connect(self.switch_template)
         self.paint_previews()
@@ -371,6 +372,13 @@ class MangaDialog(QDialog):
         self.cover.setObjectName("mangaCover")
         layout.addWidget(row(None, self.cover))
         layout.addStretch()
+        # #148: pick a character from the shared settings; the five scenes stay as they are.
+        self.character = combo([], "mangaCharacter")
+        self.character.setAccessibleName("出演キャラ")
+        self.characters_button = button("キャラ設定…", "mangaCharacters", self.open_characters)
+        layout.addWidget(row(label("出演キャラ", "panelTitle"), None))
+        layout.addWidget(row(self.character, self.characters_button))
+        self.fill_characters()
         self.silent = QCheckBox("無音の下書きにする")
         self.silent.setObjectName("mangaSilent")
         layout.addWidget(row(label("ナレーション", "panelTitle"), None, self.silent))
@@ -531,6 +539,7 @@ class MangaDialog(QDialog):
             lines=tuple(edit.toPlainText().strip() for edit in self.lines),
             images=self.images,
             advert=self.advert.isChecked(),
+            character=self.profile(),
             work_url=self.work_url.text().strip(),
             referral=self.referral.text().strip(),
             style_id=voice[1] if voice else None,
@@ -553,11 +562,47 @@ class MangaDialog(QDialog):
             return str(error)
         if not draft.images:
             return "利用が許可された画像を1〜5枚選択してください。"
+        if draft.character is not None and len(draft.images) > 4:
+            return "出演キャラを使う場合、紹介画像は4枚までです。"
         if not self.silent.isChecked() and draft.style_id is None:
             if self.job and self.job.kind == FETCH:
                 return "VOICEVOX の話者・画像を取得中です。"
             return "VOICEVOX を起動して「話者を再取得」を押してください。"
         return ""
+
+    def profile(self):
+        key = self.character.currentData()
+        return next((p for p in getattr(self.parent(), "story_profiles", ()) if p.id == key), None)
+
+    def fill_characters(self):
+        key = self.character.currentData()
+        with QSignalBlocker(self.character):
+            self.character.clear()
+            self.character.addItem("なし", None)
+            for p in getattr(self.parent(), "story_profiles", ()):
+                self.character.addItem(p.name, p.id)
+            self.character.setCurrentIndex(max(0, self.character.findData(key)))
+
+    def open_characters(self):
+        from .character_dialog import CharacterDialog  # story_dialog imports this module
+
+        voices = tuple((c.name, c.style, c.key) for c in self.choices) if self.catalog_ready else ()
+        dialog = CharacterDialog(self, self.parent(), voices, self.choices if self.catalog_ready else ())
+        dialog.exec()
+        dialog.deleteLater()
+        self.fill_characters()
+        self.character_changed()
+
+    def character_changed(self, *_):
+        p = self.profile()
+        if p is not None and p.voice is not None and self.catalog_ready:
+            # Use the character's registered voice when the running engine offers it.
+            for i in range(self.styles.count()):
+                choice = self.styles.itemData(i)
+                if choice and (choice[0], choice[1]) == (p.voice.name, p.voice.key):
+                    self.styles.setCurrentIndex(i)
+                    break
+        self.update_controls()
 
     def choose_advert(self, checked):
         if not self.referral.text().strip():

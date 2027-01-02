@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import mkdtemp
 
-from . import auto_layout, credits, media, storage, voice_start, voicevox
+from . import auto_layout, characters, credits, media, storage, voice_start, voicevox
 from .model import (
     Asset,
     Clip,
@@ -46,6 +46,8 @@ class Draft:
     digests: tuple[str, ...] = ()
     # Only paid, rewarded or sponsored introductions carry the on-screen and description label.
     advert: bool = False
+    # A character from the shared library shown over every scene (#148). Scenes stay as they are.
+    character: characters.Character | None = None
 
 
 class ImageChanged(ValueError):
@@ -68,7 +70,8 @@ def _verify_images(draft):
 
 
 def _images(draft, engine):
-    require(1 <= len(draft.images) <= 5, "使用できる画像を1〜5枚選んでください。")
+    limit = 4 if draft.character is not None else 5
+    require(1 <= len(draft.images) <= limit, f"使用できる画像を1〜{limit}枚選んでください。")
     _verify_images(draft)
     result = []
     for raw, digest in zip(draft.images, draft.digests, strict=True):
@@ -90,6 +93,17 @@ def _images(draft, engine):
         asset.image_digest = digest
         result.append(asset)
     return result
+
+
+def _character(draft):
+    """The chosen character's standard picture, checked against the registered bytes."""
+    if draft.character is None:
+        return None
+    from . import story  # story imports this module
+
+    profile = draft.character
+    characters.check_character(profile)
+    return story.image_asset(profile.images[0], profile.notice, profile.confirmed)
 
 
 def scene_lengths(lines, frames):
@@ -145,15 +159,30 @@ def _captions(track, line, start, span, *, landscape=False):
         )
 
 
-def _compose(draft, project, root, audio):
+def _compose(draft, project, root, audio, character=None):
     titles, subtitles, pictures, voices = (
         Track("subtitle", "作品名・案内"),
         Track("subtitle", "字幕"),
         Track("video", "紹介画像"),
         Track("narration", "ナレーション"),
     )
-    project.tracks = [titles, subtitles, pictures, voices, Track("bgm", "BGM")]
     landscape = project.width > project.height
+    actor = []
+    if character is not None:
+        # One editable overlay over all scenes; the scene structure of the template is unchanged.
+        actor = [Track("overlay", "キャラ: " + draft.character.name)]
+        scale = auto_layout.fit_scale(character, (project.width, project.height), (440, 560))
+        actor[0].clips.append(
+            Clip(
+                asset=len(project.assets),
+                length=TOTAL,
+                x=700 if landscape else 300,
+                y=230 if landscape else 560,
+                scale=scale if landscape else 0.42,
+            )
+        )
+        project.assets.append(character)
+    project.tracks = [titles, subtitles, *actor, pictures, voices, Track("bgm", "BGM")]
     if project.promotion.advert:
         titles.clips.append(
             Clip(
@@ -167,7 +196,7 @@ def _compose(draft, project, root, audio):
         )
     frames = [(len(data) - 44) * FPS // (voicevox.RATE * 2) for data in audio] or [0] * 5
     lengths = scene_lengths(draft.lines, frames)
-    image_count = len(project.assets)
+    image_count = len(project.assets) - (character is not None)
     start = 0
     for i, (line, length) in enumerate(zip(draft.lines, lengths, strict=True)):
         # Fit leaves the whole page visible. Only animate a crop with explicit permission.
@@ -230,6 +259,7 @@ def build(draft, folder, engine, report, *, direction=auto_layout.PORTRAIT):
     require(type(draft.cover) is bool)
     require(type(draft.speed) in (float, int) and 0.8 <= draft.speed <= 1.2, "話速は0.8〜1.2倍です。")
     images = _images(draft, engine)
+    character = _character(draft)
     project = Project(
         width=width, height=height, fps=FPS, assets=images, promotion=promotion, background="#101a30"
     )
@@ -254,7 +284,7 @@ def build(draft, folder, engine, report, *, direction=auto_layout.PORTRAIT):
     root = Path(mkdtemp(prefix="FMX-manga-", dir=storage.local(parent)))
     created = []
     try:
-        _compose(draft, project, root, audio)
+        _compose(draft, project, root, audio, character)
         text, warnings = credits.report(project)
         if warnings:
             text += (

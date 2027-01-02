@@ -755,3 +755,28 @@ def test_catalog_missing_optional_image_keeps_valid_style(window, engine):
     assert not d.styles.itemIcon(2).isNull() and "再取得" in d.voice_status.text()
     assert not any(c[0] == "POST" for c in engine.calls)
     d.reject()
+
+
+def test_character_from_shared_settings(window, manga, output, still, monkeypatch):
+    """#148: characters are set up once in the shared screen and picked in the existing template."""
+    from fmx import characters
+    from fmx.character_dialog import CharacterDialog
+
+    d = manga
+    ref = characters.ImageRef("標準", str(still), storage.image_digest(still))
+    hero = characters.Character(characters.identifier(), "案内役", "", (ref,), False, "自作")
+    window.story_profiles = (hero,)
+    settings = CharacterDialog(d, window)
+    assert settings.profile_list.count() == 1
+    settings.reject()
+    settings.deleteLater()
+    d.fill_characters()
+    assert [d.character.itemText(i) for i in range(d.character.count())] == ["なし", "案内役"]
+    d.character.setCurrentIndex(1)
+    d.silent.setChecked(True)
+    add_image(d, monkeypatch, still)
+    assert d.draft().character == hero and d.generate.isEnabled()
+    generate(window, d)
+    overlays = [t for t in window.project.tracks if t.kind == "overlay"]
+    assert [t.name for t in overlays] == ["キャラ: 案内役"] and overlays[0].clips[0].length == 1800
+    assert len(clips(window.project, "video")) == 5

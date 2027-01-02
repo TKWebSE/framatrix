@@ -204,3 +204,89 @@ def test_cancel_output_cleans_only_own_files(example, tmp_path, monkeypatch):
     with pytest.raises(voicevox.VoiceError):
         story.build(draft, profiles, tmp_path, e, lambda _: None, confirmed=True, silent=True)
     assert set(tmp_path.iterdir()) == before
+
+
+def test_new_json_write_failure_and_racing_destination(example, tmp_path, monkeypatch):
+    profiles, _ = example
+    data = characters.library_bytes(profiles)
+    path = tmp_path / "new.json"
+    before = set(tmp_path.iterdir())
+
+    def fail(_):
+        raise OSError("sample write failure")
+
+    monkeypatch.setattr(characters.os, "fsync", fail)
+    with pytest.raises(OSError, match="sample"):
+        characters.write_new(path, data)
+    assert set(tmp_path.iterdir()) == before
+
+    def race(_):
+        path.write_bytes(b"another writer")
+
+    monkeypatch.setattr(characters.os, "fsync", race)
+    with pytest.raises(FileExistsError):
+        characters.write_new(path, data)
+    assert path.read_bytes() == b"another writer"
+    assert set(tmp_path.iterdir()) == before | {path}
+
+
+@pytest.mark.parametrize("replace_parent", [False, True])
+def test_replaced_output_directory_is_never_cleaned(example, tmp_path, replace_parent):
+    profiles, draft = example
+    parent = tmp_path / "out"
+    parent.mkdir()
+    moved = tmp_path / "moved"
+    replacement = []
+
+    class Swap(voicevox.Engine):
+        def checkpoint(self):
+            roots = list(parent.glob("FMX-story-*"))
+            if not replacement and roots and (roots[0] / "story.json").is_file():
+                root = roots[0]
+                if replace_parent:
+                    parent.rename(moved)
+                    parent.mkdir()
+                else:
+                    root.rename(moved)
+                root.mkdir()
+                replacement.append(root)
+                self.cancel()
+            super().checkpoint()
+
+    with pytest.raises(voicevox.VoiceError):
+        story.build(draft, profiles, parent, Swap(), lambda _: None, confirmed=True, silent=True)
+    assert len(replacement) == 1 and replacement[0].is_dir()
+    assert not list(replacement[0].iterdir())
+    original = moved / replacement[0].name if replace_parent else moved
+    assert (original / "story.json").is_file()
+
+
+def test_image_metadata_and_decode_use_hash_snapshot(example, monkeypatch):
+    from pathlib import Path
+
+    profiles, _ = example
+    ref = profiles[0].images[0]
+    source = Path(ref.path)
+    original = source.read_bytes()
+    probe = story.media.probe
+    observed = []
+
+    def inspect(path):
+        assert Path(path) != source
+        assert Path(path).read_bytes() == original
+        observed.append(Path(path))
+        return probe(path)
+
+    monkeypatch.setattr(story.media, "probe", inspect)
+    assert story.image_asset(ref, "sample").path == ref.path
+    assert observed and not observed[-1].exists()
+
+    def replace_source(path):
+        asset = inspect(path)
+        source.write_bytes(Path(profiles[1].images[0].path).read_bytes())
+        return asset
+
+    monkeypatch.setattr(story.media, "probe", replace_source)
+    with pytest.raises(ValueError, match="変更"):
+        story.image_asset(ref, "sample")
+    assert not observed[-1].exists()

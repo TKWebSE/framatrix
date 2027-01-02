@@ -149,3 +149,56 @@ def test_narrated_story_ui_uses_selected_character_voice(window, monkeypatch, tm
     assert [p["speaker"] for p in queries] == [["13"], ["42"]]
     assert all(p["text"] == ["こんにちは。"] for p in queries)
     assert len([a for a in window.project.assets if a.kind == "audio"]) == 2
+
+
+def test_long_multiline_credit_survives_library_editor(window, monkeypatch, tmp_path):
+    from dataclasses import replace
+
+    from fmx import characters
+
+    a = synthetic(tmp_path / "A.png", "red")
+    click(window, "autoGenerate")
+    window.manga_dialog.template.setCurrentIndex(1)
+    d = window.manga_dialog
+    register(d, monkeypatch, "キャラA", a)
+    notice = "前半" * 600 + "\n" + "後半" * 300
+    profile = replace(d.profiles[0], notice=notice, confirmed=True)
+    path = tmp_path / "library.json"
+    characters.write_new(path, characters.library_bytes((profile,)))
+    d.set_profiles(())
+    choose(monkeypatch, "getOpenFileName", path)
+    click(d, "openCharacterLibrary", wait=False)
+    d.profile_list.setCurrentRow(0)
+
+    def rename(p):
+        assert p.notice.toPlainText() == notice
+        p.name.setText("キャラ改")
+        assert p.confirmed.isChecked()
+        click(p, "saveCharacter", wait=False)
+
+    modal(d, "editStoryCharacter", ProfileEditor, rename)
+    assert d.profiles[0].notice == notice and d.profiles[0].confirmed
+
+    def edit(p):
+        p.notice.setPlainText(notice + "追加")
+        assert not p.confirmed.isChecked()
+        click(p, "saveCharacter", wait=False)
+
+    d.profile_list.setCurrentRow(0)
+    modal(d, "editStoryCharacter", ProfileEditor, edit)
+    assert d.profiles[0].notice == notice + "追加" and not d.profiles[0].confirmed
+    out = tmp_path / "library-new.json"
+    choose(monkeypatch, "getSaveFileName", out)
+    click(d, "saveCharacterLibrary", wait=False)
+    assert characters.load_library(out) == d.profiles
+
+    def too_long(p):
+        p.notice.setPlainText("a" * 2001)
+        click(p, "saveCharacter", wait=False)
+        assert p.result_profile is None
+        p.reject()
+
+    d.profile_list.setCurrentRow(0)
+    modal(d, "editStoryCharacter", ProfileEditor, too_long)
+    assert characters.load_library(out) == d.profiles
+    d.reject()

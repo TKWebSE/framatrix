@@ -3,12 +3,16 @@
 import json
 import os
 import re
+import stat
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
+from pathlib import Path
+from tempfile import gettempdir
 from unicodedata import normalize
 from uuid import UUID, uuid4
 
 from . import storage, voicevox
-from .model import Credit, require, validate_credit
+from .model import Credit, Project, require, validate_credit
 
 SCHEMA = "framatrix.characters/v1"
 MAX_JSON = 256 * 1024
@@ -164,16 +168,44 @@ def read_json(path):
         return decode(stream.read(MAX_JSON + 1))
 
 
+def directory_identity(path):
+    info = storage.local(path).lstat()
+    require(stat.S_ISDIR(info.st_mode), "ローカルの保存先を選んでください。")
+    return info
+
+
+def same_directory(path, before):
+    try:
+        return os.path.samestat(before, directory_identity(path))
+    except (OSError, ValueError):
+        return False
+
+
+@contextmanager
+def image_snapshot(path):
+    """Use one bounded byte snapshot for digest and image decoding."""
+    path = storage.local(path)
+    require(path.suffix.lower() in FORMATS, "ローカルの静止画を指定してください。")
+    with storage._scratch(storage.local(Path(gettempdir()))) as folder:
+        snapshot = folder / ("image" + path.suffix.lower())
+        digest = storage.image_digest(path, snapshot)
+        yield path, digest, snapshot
+
+
 def write_new(path, raw):
     path = storage.local(path)
     require(
         path.suffix.lower() == ".json" and path.parent.is_dir(), "ローカルのJSON保存先を選んでください。"
     )
     require(not path.exists(), "既存ファイルは上書きしません。新しい名前を指定してください。")
-    with path.open("xb") as stream:
-        stream.write(raw)
-        stream.flush()
-        os.fsync(stream.fileno())
+    owner = directory_identity(path.parent)
+    with storage.output(Project(), path, ".json", False) as partial:
+        require(same_directory(path.parent, owner), "保存先が変更されました。")
+        with storage.scratch_writer(partial) as stream:
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+        require(same_directory(path.parent, owner), "保存先が変更されました。")
     return path
 
 

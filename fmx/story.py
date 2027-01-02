@@ -1,6 +1,7 @@
 """Generic local short-story template. Character IDs reference fixed reviewed image bytes."""
 
 import os
+import stat
 from contextlib import suppress
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -153,11 +154,13 @@ def verify(ref):
 
 
 def image_asset(ref, notice):
-    path = verify(ref)
-    asset = media.probe(path)
-    require(asset.kind == "image", "静止画を指定してください。")
-    media.run("ffmpeg", ["-xerror", *media.input_args(path), "-frames:v", "1", "-f", "null", "-"])
+    with characters.image_snapshot(ref.path) as (path, digest, snapshot):
+        require(digest == ref.digest, "確認後に画像が変更されました。素材を選び直してください。")
+        asset = media.probe(snapshot)
+        require(asset.kind == "image", "静止画を指定してください。")
+        media.run("ffmpeg", ["-xerror", *media.input_args(snapshot), "-frames:v", "1", "-f", "null", "-"])
     verify(ref)
+    asset.path = str(path)
     asset.credit = Credit(notice=notice, confirmed=True)
     asset.image_digest = ref.digest
     return asset
@@ -272,16 +275,28 @@ def build(draft, profiles, folder, engine, report, *, confirmed, silent):
     require(confirmed is True and type(silent) is bool, "使用する素材と利用条件を確認してください。")
     catalog = check_draft(draft, profiles, ready=True, silent=silent)
     parent = storage.local(folder)
-    require(parent.is_dir(), "ローカルの保存先を選んでください。")
+    parent_owner = characters.directory_identity(parent)
     assets, refs, shots = visuals(draft, catalog, engine)
     report(15)
     audio = synthesize(draft, catalog, engine, report, silent)
     for ref in refs:
         engine.checkpoint()
         verify(ref)
+    require(characters.same_directory(parent, parent_owner), "保存先が変更されました。")
     root = Path(mkdtemp(prefix="FMX-story-", dir=parent))
+    root_owner = characters.directory_identity(root)
     created = []
+
+    def owned():
+        return characters.same_directory(parent, parent_owner) and characters.same_directory(
+            root, root_owner
+        )
+
+    def check_owner():
+        require(owned(), "生成先フォルダーが変更されました。")
+
     try:
+        check_owner()
         project, outputs = compose(draft, catalog, assets, shots, audio, root)
         path = root / "project.fmx"
         text, warnings = credits.report(project)
@@ -297,23 +312,43 @@ def build(draft, profiles, folder, engine, report, *, confirmed, silent):
                 (path, storage.project_bytes(project)),
             ]
         )
+
         for target, data in outputs:
             engine.checkpoint()
-            with storage.local(target).open("xb") as out:
-                try:
+            check_owner()
+            initial = None
+            try:
+                with storage.local(target).open("xb") as out:
+                    initial = os.fstat(out.fileno())
                     out.write(data)
                     out.flush()
                     os.fsync(out.fileno())
-                finally:
-                    created.append((target, os.fstat(out.fileno())))
+            finally:
+                # Windows can finalize timestamps after close. Record only the same
+                # regular file and only if both original directories remain.
+                if initial is not None and owned():
+                    with suppress(OSError, ValueError):
+                        now = target.lstat()
+                        if stat.S_ISREG(now.st_mode) and os.path.samestat(initial, now):
+                            created.append((target, now))
+            check_owner()
         engine.checkpoint()
+        check_owner()
         report(100)
+        check_owner()
         return project, path
     except Exception:
+        # Never traverse a renamed or substituted parent/root.
         for target, before in reversed(created):
+            if not owned():
+                break
             with suppress(OSError, ValueError):
-                storage.unchanged(before, storage.local(target).stat())
-                target.unlink()
-        with suppress(OSError, ValueError):
-            storage.local(root).rmdir()
+                now = storage.local(target).lstat()
+                storage.unchanged(before, now)
+                if stat.S_ISREG(now.st_mode) and now.st_ctime_ns == before.st_ctime_ns and owned():
+                    target.unlink()
+        if owned():
+            with suppress(OSError, ValueError):
+                root.rmdir()
+
         raise

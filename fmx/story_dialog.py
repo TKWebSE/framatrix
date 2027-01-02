@@ -1,6 +1,7 @@
 """Generic character library and short-story interface. No remote AI or image retrieval."""
 
-from PySide6.QtGui import QPixmap
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QImageReader, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -21,7 +22,7 @@ from PySide6.QtWidgets import (
 
 from . import characters, story, voice_start, voicevox
 from .controls import button, combo, label, row
-from .manga_dialog import previews
+from .manga_dialog import FORMATS
 from .model import require
 
 PICK = "画像 (*.png *.jpg *.jpeg *.webp *.bmp)"
@@ -61,13 +62,35 @@ def checkbox(text, name, checked=False):
     return item
 
 
+def review_image(path):
+    with characters.image_snapshot(path) as (local, digest, snapshot):
+        reader = QImageReader(str(snapshot), FORMATS[local.suffix.lower()])
+        reader.setAutoDetectImageFormat(False)
+        reader.setAutoTransform(True)
+        size = reader.size()
+        width, height = size.width(), size.height()
+        require(
+            0 < width <= 16384 and 0 < height <= 16384 and width * height <= 40_000_000,
+            "画像形式と解像度を確認してください。",
+        )
+        if width > 360 or height > 640:
+            scaled = size.scaled(360, 640, Qt.AspectRatioMode.KeepAspectRatio)
+            scaled.setWidth(max(1, scaled.width()))
+            scaled.setHeight(max(1, scaled.height()))
+            reader.setScaledSize(scaled)
+        image = reader.read()
+        require(not image.isNull(), "画像を読み込めません。")
+    require(characters.storage.image_digest(local) == digest, "画像が読み込み中に変更されました。")
+    return str(local), image, digest
+
+
 def pick_image(parent, expression):
     path, _ = QFileDialog.getOpenFileName(
         parent, "利用が許可されたローカル画像を選択", "", PICK, options=NO_LINK
     )
     if not path:
         return None
-    [(local, image, digest)] = previews((path,), voicevox.Engine(), lambda _: None)
+    local, image, digest = review_image(path)
     return characters.ImageRef(expression, local, digest), image
 
 
@@ -97,7 +120,9 @@ class ProfileEditor(QDialog):
         self.name = field("characterName", profile.name if profile else "", 40)
         self.persona = paragraph("characterPersona", profile.persona if profile else "")
         self.persona.setMaximumHeight(95)
-        self.notice = field("characterNotice", profile.notice if profile else "", 1000)
+        self.notice = paragraph("characterNotice", profile.notice if profile else "")
+        self.notice.setMaximumHeight(78)
+        self.notice_value = self.notice.toPlainText()
         self.voice = combo([], "characterVoice")
         self.voice.addItem("未設定（無音用）", None)
         for who, style, key in voices:
@@ -141,13 +166,19 @@ class ProfileEditor(QDialog):
         self.confirmed = checkbox(
             "画像の利用・加工条件を確認した", "characterRights", bool(profile and profile.confirmed)
         )
-        self.notice.textChanged.connect(lambda _: self.confirmed.setChecked(False))
+        self.notice.textChanged.connect(self.notice_changed)
         layout.addWidget(self.confirmed)
         layout.addWidget(hint("画像はコピーせず、元のローカルパスとSHA-256を記録。標準＋3表情まで。"))
         self.status = hint("")
         layout.addWidget(self.status)
         finish_buttons(self, layout, self.save, "Character")
         self.refresh()
+
+    def notice_changed(self):
+        text = self.notice.toPlainText()
+        if text != self.notice_value:
+            self.confirmed.setChecked(False)
+            self.notice_value = text
 
     def refresh(self):
         self.images_list.clear()
@@ -181,7 +212,7 @@ class ProfileEditor(QDialog):
             return
         ref = self.images[index]
         try:
-            [(path, image, digest)] = previews((ref.path,), voicevox.Engine(), lambda _: None)
+            path, image, digest = review_image(ref.path)
             require(path == ref.path and digest == ref.digest, "画像が変更されました。選び直してください。")
             self.thumb.setPixmap(QPixmap.fromImage(image).scaledToHeight(96))
             self.status.setText("登録時の画像と一致しました。")
@@ -206,7 +237,7 @@ class ProfileEditor(QDialog):
             self.persona.toPlainText().strip(),
             tuple(self.images),
             self.confirmed.isChecked(),
-            self.notice.text().strip(),
+            self.notice.toPlainText(),
             self.voice.currentData(),
         )
         try:

@@ -24,10 +24,12 @@ from . import auto_layout, export_path, storage, voice_art, voice_start, voicevo
 from .controls import button, combo, label, row, spin
 from .manga import DEFAULT_LINES, FPS, Draft, ImageChanged, build, image_digest, scene_lengths
 from .model import check_public_url, require
+from .voice_dialog import initial_style
 
 FORMATS = {".png": b"png", ".jpg": b"jpeg", ".jpeg": b"jpeg", ".webp": b"webp", ".bmp": b"bmp"}
 SCENES = ("冒頭", "作品紹介", "あらすじ", "見どころ", "締め")
 FETCH = "話者を取得"
+ART = "選択した話者画像を取得"
 PREVIEW = "画像を確認"
 GENERATE = "プロジェクトを生成"
 IMAGE_FILTER = "画像 (*.png *.jpg *.jpeg *.webp *.bmp)"
@@ -387,6 +389,10 @@ class MangaDialog(QDialog):
         self.styles = combo([], "mangaStyle")
         self.choices = []
         self.attempted = set()
+        self.catalog_ready = False
+        self.catalog_error = ""
+        self.close_after_catalog = False
+        self.voice_opened = False
         self.styles.setPlaceholderText("VOICEVOX の話者 / スタイル")
         self.styles.setMinimumContentsLength(12)
         self.styles.setIconSize(QSize(36, 36))
@@ -399,6 +405,10 @@ class MangaDialog(QDialog):
         self.speed.lineEdit().setAcceptDrops(False)
         self.speed.setAcceptDrops(False)
         layout.addWidget(row(self.styles, self.load, label(" 話速"), self.speed))
+        self.voice_status = label("話者を取得する準備中…", "hint")
+        self.voice_status.setWordWrap(True)
+        self.voice_status.setAccessibleName("話者取得状況")
+        layout.addWidget(self.voice_status)
         note = label(
             "生成時に台本をこの PC の VOICEVOX に渡します。エンジンのログに残る場合があります。"
             "音声は「利用条件が未確認」で登録します。話者ごとの規約を確認したら、"
@@ -424,6 +434,12 @@ class MangaDialog(QDialog):
         note.setWordWrap(True)
         layout.addWidget(note)
         return frame
+
+    def open(self):
+        super().open()
+        if not self.voice_opened:
+            self.voice_opened = True
+            self.fetch()
 
     def update_intro(self):
         self.lines[1].setPlainText(
@@ -515,7 +531,7 @@ class MangaDialog(QDialog):
         self.update_controls()
 
     def draft(self):
-        voice = None if self.silent.isChecked() else self.styles.currentData()
+        voice = None if self.silent.isChecked() or not self.catalog_ready else self.styles.currentData()
         return Draft(
             title=self.title.text().strip(),
             genre=self.genre.text().strip(),
@@ -547,7 +563,9 @@ class MangaDialog(QDialog):
         if not draft.confirmed:
             return "選択した画像の利用条件と加工できる範囲を確認してください。"
         if not self.silent.isChecked() and draft.style_id is None:
-            return "VOICEVOX を起動して「話者を取得」を押してください。"
+            if self.job and self.job.kind == FETCH:
+                return "VOICEVOX の話者・画像を取得中です。"
+            return "VOICEVOX を起動して「話者を再取得」を押してください。"
         return ""
 
     def update_controls(self):
@@ -560,13 +578,18 @@ class MangaDialog(QDialog):
         for i, duration in enumerate(self.durations):
             duration.setText(f"{lengths[i] / FPS:.1f} 秒" if valid else "— 秒")
             duration.setToolTip(f"{lengths[i]} フレーム（{FPS} fps）" if valid else "各場面 1〜100文字")
-        self.form.setEnabled(self.job is None)
-        self.confirmed.setEnabled(bool(self.images))
-        self.load.setEnabled(not self.silent.isChecked())
-        self.styles.setEnabled(self.load.isEnabled() and bool(self.styles.count()))
-        self.speed.setEnabled(self.load.isEnabled())
+        fetching = self.job is not None and self.job.kind in (FETCH, ART)
+        self.form.setEnabled(self.job is None or fetching)
+        self.template.setEnabled(self.job is None)
+        self.image_strip.setEnabled(self.job is None)
+        self.confirmed.setEnabled(self.job is None and bool(self.images))
+        self.cover.setEnabled(self.job is None)
+        self.direction.setEnabled(self.job is None)
+        self.load.setEnabled(self.job is None)
+        self.styles.setEnabled(self.job is None and not self.silent.isChecked() and self.catalog_ready)
+        self.speed.setEnabled(self.job is None and not self.silent.isChecked())
         self.generate.setEnabled(self.job is None and not issue)
-        self.cancel.setText("中止" if self.job else "閉じる")
+        self.cancel.setText("中止" if self.job and self.job.kind not in (FETCH, ART) else "閉じる")
         self.progress.setVisible(self.job is not None)
         if not self.job:
             self.status.setText(issue or "選択した保存先に新しいフォルダーを作成します。")
@@ -579,6 +602,8 @@ class MangaDialog(QDialog):
         self.progress.setValue(0)
         self.update_controls()
         self.job.percent.connect(self.progress.setValue)
+        if kind == FETCH:
+            self.job.percent.connect(self.catalog_progress)
         self.job.finished.connect(self.worker_done)
         self.job.start()
 
@@ -645,25 +670,50 @@ class MangaDialog(QDialog):
         if dropped:
             self.load_images((*self.images, *paths))
 
+    def catalog_progress(self, value):
+        if self.job and self.job.kind == FETCH:
+            self.voice_status.setText(f"話者画像を取得中… {value}%")
+
+    def show_catalog_status(self):
+        if self.catalog_error:
+            self.voice_status.setText(self.catalog_error)
+            return
+        if not self.catalog_ready:
+            return
+        count = sum(choice.icon is not None for choice in self.choices)
+        status = f"{len(self.choices)} スタイル取得済み・画像 {count}件"
+        index = self.styles.currentIndex()
+        if 0 <= index < len(self.choices):
+            choice = self.choices[index]
+            if choice.issue:
+                status += " ／ " + choice.issue + "（画像なしでも音声選択可・再取得できます）"
+        self.voice_status.setText(status)
+
     def selection_changed(self):
         self.update_controls()
         index = self.styles.currentIndex()
-        if self.job is not None or self.silent.isChecked() or not 0 <= index < len(self.choices):
+        if self.job is not None or not self.catalog_ready or not 0 <= index < len(self.choices):
             return
         choice = self.choices[index]
-        if choice.uuid is None or choice.key in self.attempted:
+        self.parent().last_voice = (choice.uuid, choice.name, choice.key)
+        self.show_catalog_status()
+        if self.silent.isChecked() or choice.uuid is None or choice.key in self.attempted:
             return
         self.attempted.add(choice.key)
-        self.run("選択した話者画像を取得", lambda stop, report: voice_art.selected_art(self.engine, choice))
+        self.run(ART, lambda stop, report: voice_art.selected_art(self.engine, choice))
 
     def fetch(self):
-        self.choices = []
-        self.attempted.clear()
-        self.styles.clear()
+        if self.job:
+            return
+        self.catalog_ready = False
+        self.catalog_error = ""
+        self.load.setText("話者を再取得")
+        self.styles.setPlaceholderText("話者を取得中…")
+        self.voice_status.setText("話者・画像を取得中…")
 
         def load(stop, report):
             voice_start.verify(self.engine)
-            return voice_art.catalog(self.engine, report, max_groups=2)
+            return voice_art.catalog(self.engine, report)
 
         self.run(FETCH, load)
 
@@ -693,7 +743,20 @@ class MangaDialog(QDialog):
         job, self.job = self.job, None
         job.wait()
         job.deleteLater()
+        if job.kind in (FETCH, ART) and (
+            self.close_after_catalog or self.engine.stopped.is_set() or self.parent().close_after_dialog
+        ):
+            self.catalog_error = "話者取得を中止しました。"
+            self.update_controls()
+            self.show_catalog_status()
+            if self.close_after_catalog:
+                super().reject()
+            return
         if job.error:
+            if job.kind == FETCH:
+                self.catalog_error = str(job.error) + " 「話者を再取得」で再試行してください。"
+                self.styles.setPlaceholderText("話者未取得")
+                self.show_catalog_status()
             if job.kind == GENERATE and isinstance(job.error, ImageChanged):
                 self.set_previews([])
             self.update_controls()
@@ -710,21 +773,28 @@ class MangaDialog(QDialog):
                 self.set_previews(job.result)
         elif job.kind == FETCH:
             self.choices = job.result
-            self.attempted.update(c.key for c in self.choices if c.prefetched)
+            self.attempted = {c.key for c in self.choices if c.prefetched}
             self.styles.blockSignals(True)
+            self.styles.clear()
             voice_art.populate(self.styles, self.choices)
-            self.styles.setCurrentIndex(0)
+            self.styles.setCurrentIndex(
+                initial_style(self.choices, getattr(self.parent(), "last_voice", None))
+            )
             self.styles.blockSignals(False)
+            self.catalog_ready = True
             self.selection_changed()
-        elif job.kind == "選択した話者画像を取得":
+        elif job.kind == ART:
             voice_art.update_icon(self.styles, self.choices, job.result)
             self.update_controls()
+            self.show_catalog_status()
         else:
             self.result_project = job.result
             self.accept()
 
     def reject(self):
         if self.job:
+            if self.job.kind in (FETCH, ART):
+                self.close_after_catalog = True
             self.status.setText("中止しています…")
             self.engine.cancel()
         else:

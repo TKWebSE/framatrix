@@ -44,6 +44,8 @@ def register(dialog, monkeypatch, name, path, voice_index=0):
         d.name.setText(name)
         d.persona.setPlainText("短編のキャラ")
         d.voice.setCurrentIndex(voice_index)
+        if voice_index:
+            assert not d.voice.itemIcon(voice_index).isNull()
         choose(monkeypatch, "getOpenFileName", path)
         click(d, "characterBaseImage", wait=False)
         assert not d.confirmed.isChecked()
@@ -68,7 +70,7 @@ def add_scene(dialog, monkeypatch, actor, companion, bg=None):
     modal(dialog, "newStoryScene", SceneEditor, fill)
 
 
-def test_generic_short_story_from_main_window(window, monkeypatch, tmp_path):
+def test_generic_short_story_from_main_window(window, monkeypatch, tmp_path, engine):
     a = synthetic(tmp_path / "A.png", "red")
     b = synthetic(tmp_path / "B.png", "blue")
     bg = synthetic(tmp_path / "BG.png", "green")
@@ -81,8 +83,10 @@ def test_generic_short_story_from_main_window(window, monkeypatch, tmp_path):
     original_marker = marker.read_bytes()
     click(window, "autoGenerate")
     manga = window.manga_dialog
+    wait_until(lambda: manga.job is None)
     manga.template.setCurrentIndex(1)
     d = window.manga_dialog
+    wait_until(lambda: d.job is None)
     assert isinstance(d, StoryDialog) and d.profile_list.count() == 0
     register(d, monkeypatch, "キャラA", a)
     register(d, monkeypatch, "キャラB", b)
@@ -143,9 +147,12 @@ def test_generic_short_story_from_main_window(window, monkeypatch, tmp_path):
     # Existing manga template is still the default and library survives reopening.
     click(window, "autoGenerate")
     assert window.manga_dialog.template.currentIndex() == 0
+    wait_until(lambda: window.manga_dialog.job is None)
     window.manga_dialog.template.setCurrentIndex(1)
+    wait_until(lambda: window.manga_dialog.job is None)
     assert len(window.manga_dialog.profiles) == 2
     window.manga_dialog.template.setCurrentIndex(0)
+    wait_until(lambda: window.manga_dialog.job is None)
     assert window.manga_dialog.template.currentIndex() == 0
     window.manga_dialog.reject()
 
@@ -154,11 +161,12 @@ def test_narrated_story_ui_uses_selected_character_voice(window, monkeypatch, tm
     a = synthetic(tmp_path / "A.png", "red")
     b = synthetic(tmp_path / "B.png", "blue")
     click(window, "autoGenerate")
+    wait_until(lambda: window.manga_dialog.job is None)
     window.manga_dialog.template.setCurrentIndex(1)
     d = window.manga_dialog
-    click(d, "storyLoadVoices", wait=False)
     wait_until(lambda: d.job is None)
-    assert len(d.voices) == 2
+    assert d.voice_ready and len(d.voices) == 2
+    assert all(c[0] == "GET" for c in engine.calls)
     register(d, monkeypatch, "キャラA", a, voice_index=1)
     register(d, monkeypatch, "キャラB", b, voice_index=2)
     assert [p.voice.key for p in d.profiles] == [13, 42]
@@ -180,15 +188,17 @@ def test_narrated_story_ui_uses_selected_character_voice(window, monkeypatch, tm
     assert len([a for a in window.project.assets if a.kind == "audio"]) == 2
 
 
-def test_long_multiline_credit_survives_library_editor(window, monkeypatch, tmp_path):
+def test_long_multiline_credit_survives_library_editor(window, monkeypatch, tmp_path, engine):
     from dataclasses import replace
 
     from fmx import characters
 
     a = synthetic(tmp_path / "A.png", "red")
     click(window, "autoGenerate")
+    wait_until(lambda: window.manga_dialog.job is None)
     window.manga_dialog.template.setCurrentIndex(1)
     d = window.manga_dialog
+    wait_until(lambda: d.job is None)
     register(d, monkeypatch, "キャラA", a)
     notice = "前半" * 600 + "\n" + "後半" * 300
     profile = replace(d.profiles[0], notice=notice, confirmed=True)
@@ -233,12 +243,14 @@ def test_long_multiline_credit_survives_library_editor(window, monkeypatch, tmp_
     d.reject()
 
 
-def test_story_landscape_selection_reuses_library_and_script(window, monkeypatch, tmp_path):
+def test_story_landscape_selection_reuses_library_and_script(window, monkeypatch, tmp_path, engine):
     a = synthetic(tmp_path / "A.png", "#dd6633")
     b = synthetic(tmp_path / "B.png", "#4455cc")
     click(window, "autoGenerate")
+    wait_until(lambda: window.manga_dialog.job is None)
     window.manga_dialog.template.setCurrentIndex(1)
     d = window.manga_dialog
+    wait_until(lambda: d.job is None)
     assert d.direction.currentData() == "portrait"
     register(d, monkeypatch, "キャラA", a)
     register(d, monkeypatch, "キャラB", b)

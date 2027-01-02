@@ -1,7 +1,7 @@
 """Generic character library and short-story interface. No remote AI or image retrieval."""
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QImageReader, QPixmap
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtGui import QIcon, QImageReader, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import auto_layout, characters, export_path, story, voice_start, voicevox
+from . import auto_layout, characters, export_path, story, voice_art, voice_start, voicevox
 from .controls import button, combo, label, row
 from .manga_dialog import FORMATS
 from .model import require
@@ -111,7 +111,7 @@ def finish_buttons(dialog, layout, save, name):
 
 
 class ProfileEditor(QDialog):
-    def __init__(self, parent, profile, voices):
+    def __init__(self, parent, profile, voices, choices=()):
         super().__init__(parent)
         self.setWindowTitle("キャラクターの登録・編集")
         self.resize(720, 575)
@@ -125,12 +125,20 @@ class ProfileEditor(QDialog):
         self.notice_value = self.notice.toPlainText()
         self.voice = combo([], "characterVoice")
         self.voice.addItem("未設定（無音用）", None)
+        self.voice.setIconSize(QSize(36, 36))
+        self.voice.setMinimumHeight(44)
+        fallback = QIcon(voice_art.fallback_icon())
+        icons = {choice.key: QIcon(QPixmap.fromImage(choice.icon)) for choice in choices if choice.icon}
         for who, style, key in voices:
-            self.voice.addItem(f"{who} / {style}", characters.Voice(who, style, key))
+            self.voice.addItem(
+                icons.get(key, fallback), f"{who} / {style}", characters.Voice(who, style, key)
+            )
         if profile and profile.voice is not None:
             found = self.voice.findData(profile.voice)
             if found < 0:
-                self.voice.addItem(f"{profile.voice.name} / {profile.voice.style}（未確認）", profile.voice)
+                self.voice.addItem(
+                    fallback, f"{profile.voice.name} / {profile.voice.style}（未確認）", profile.voice
+                )
                 found = self.voice.count() - 1
             self.voice.setCurrentIndex(found)
         layout = QVBoxLayout(self)
@@ -356,6 +364,10 @@ class StoryDialog(QDialog):
         self.job = self.result_project = self.template_switch = None
         self.profiles = editor.story_profiles
         self.voices, self.scenes = (), ()
+        self.voice_choices = ()
+        self.voice_ready = False
+        self.voice_opened = False
+        self.close_after_catalog = False
         self.setWindowTitle("自動生成モード  •  物語（短編）")
         self.resize(950, 710)
         layout = QVBoxLayout(self)
@@ -426,9 +438,12 @@ class StoryDialog(QDialog):
                 button("編集", "editStoryCharacter", lambda: self.edit_profile(True)),
                 button("登録を外す", "deleteStoryCharacter", self.remove_profile),
                 None,
-                button("公式VOICEVOX話者を取得", "storyLoadVoices", self.fetch_voices),
+                button("公式VOICEVOX話者を再取得", "storyLoadVoices", self.fetch_voices),
             )
         )
+        self.voice_status = hint("話者を取得する準備中…")
+        self.voice_status.setAccessibleName("話者取得状況")
+        layout.addWidget(self.voice_status)
         layout.addWidget(
             hint(
                 "固定IDで管理。登録はこのアプリ中に保持、別名保存すると次回も再利用できます。"
@@ -542,7 +557,12 @@ class StoryDialog(QDialog):
         if not existing and len(self.profiles) >= characters.MAX_PROFILES:
             self.status.setText("16人まで登録できます。")
             return
-        dialog = ProfileEditor(self, self.profiles[index] if existing else None, self.voices)
+        dialog = ProfileEditor(
+            self,
+            self.profiles[index] if existing else None,
+            self.voices if self.voice_ready else (),
+            self.voice_choices if self.voice_ready else (),
+        )
         if dialog.exec():
             self.set_profiles(characters.save_profile(self.profiles, dialog.result_profile))
             self.status.setText("登録しました。ライブラリを別名保存できます。")
@@ -681,7 +701,7 @@ class StoryDialog(QDialog):
         idle = self.job is None
         self.form.setEnabled(idle)
         self.progress.setVisible(not idle)
-        self.cancel.setText("閉じる" if idle else "中止")
+        self.cancel.setText("閉じる" if idle or self.job.kind == "話者取得" else "中止")
         issue = self.issue()
         self.generate.setEnabled(idle and not issue)
         if idle:
@@ -694,13 +714,30 @@ class StoryDialog(QDialog):
         self.update_controls()
         self.status.setText(kind + "中…")
         self.job.percent.connect(self.progress.setValue)
+        if kind == "話者取得":
+            self.job.percent.connect(self.catalog_progress)
         self.job.finished.connect(self.worker_done)
         self.job.start()
 
+    def open(self):
+        super().open()
+        if not self.voice_opened:
+            self.voice_opened = True
+            self.fetch_voices()
+
+    def catalog_progress(self, value):
+        if self.job and self.job.kind == "話者取得":
+            self.voice_status.setText(f"話者画像を取得中… {value}%")
+
     def fetch_voices(self):
+        if self.job:
+            return
+        self.voice_ready = False
+        self.voice_status.setText("話者・画像を取得中…")
+
         def load(stop, report):
             voice_start.verify(self.engine)
-            return self.engine.speakers()
+            return voice_art.catalog(self.engine, report)
 
         self.run("話者取得", load)
 
@@ -738,15 +775,32 @@ class StoryDialog(QDialog):
         job.wait()
         job.deleteLater()
         self.update_controls()
+        if job.kind == "話者取得" and (
+            self.close_after_catalog or self.engine.stopped.is_set() or self.editor.close_after_dialog
+        ):
+            self.voice_status.setText("話者取得を中止しました。")
+            if self.close_after_catalog:
+                super().reject()
+            return
         if job.error:
             self.status.setText(error_text(job.error))
+            if job.kind == "話者取得":
+                self.voice_status.setText(
+                    error_text(job.error) + " 「公式VOICEVOX話者を再取得」で再試行できます。"
+                )
         elif self.engine.stopped.is_set() or self.editor.close_after_dialog:
             if job.kind == "物語生成":
                 self.status.setText(f"生成済みプロジェクトを保持しました: {job.result[1]}")
             else:
                 self.status.setText("中止しました。")
         elif job.kind == "話者取得":
-            self.voices = tuple(job.result)
+            self.voice_choices = tuple(job.result)
+            self.voices = tuple((c.name, c.style, c.key) for c in self.voice_choices)
+            self.voice_ready = True
+            count = sum(c.icon is not None for c in self.voice_choices)
+            self.voice_status.setText(
+                f"{len(self.voices)} スタイル取得済み・画像 {count}件。画像なしでも選択可。"
+            )
             self.status.setText(f"{len(self.voices)} スタイル取得済み。キャラクター編集で選べます。")
         else:
             self.result_project = job.result
@@ -767,6 +821,8 @@ class StoryDialog(QDialog):
 
     def reject(self):
         if self.job:
+            if self.job.kind == "話者取得":
+                self.close_after_catalog = True
             self.status.setText("中止しています…")
             self.engine.cancel()
         else:

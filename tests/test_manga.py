@@ -163,3 +163,25 @@ def test_older_promotion_keeps_its_advert_label(draft, tmp_path):
     # Labelled promotions are written exactly as older builds wrote them.
     assert "advert" not in record["promotion"]
     assert storage.load(path).promotion.advert is True
+
+
+def test_character_from_shared_library_over_every_scene(draft, tmp_path, still):
+    """#148: a registered character is added over the template's own scenes, not as new scenes."""
+    from fmx import characters
+
+    ref = characters.ImageRef("標準", str(still), storage.image_digest(still))
+    hero = characters.Character(characters.identifier(), "案内役", "", (ref,), False, "自作のキャラ")
+    project, path = manga.build(replace(draft, character=hero), tmp_path, voicevox.Engine(), lambda _: None)
+    assert storage.load(path) == project
+    overlays = [t for t in project.tracks if t.kind == "overlay"]
+    assert [t.name for t in overlays] == ["キャラ: 案内役"]
+    (clip,) = overlays[0].clips
+    assert clip.start == 0 and clip.length == manga.TOTAL
+    asset = project.assets[clip.asset]
+    assert asset.image_digest == ref.digest and asset.credit.notice == "自作のキャラ"
+    assert not asset.credit.confirmed
+    shots = [c for t in project.tracks if t.kind == "video" for c in t.clips]
+    assert len(shots) == 5 and all(c.asset != clip.asset for c in shots)
+    many = replace(draft, character=hero, images=draft.images * 5, digests=draft.digests * 5)
+    with pytest.raises(ValueError, match="4枚"):
+        manga.build(many, tmp_path, voicevox.Engine(), lambda _: None)

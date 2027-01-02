@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from . import voice_art, voice_start, voicevox
+from . import export_path, voice_art, voice_filename, voice_start, voicevox
 from .controls import button, combo, label, row
 from .model import Credit
 from .voice_preview import AudioPreview
@@ -140,7 +140,7 @@ class VoiceDialog(QDialog):
         )
         layout.addWidget(self.script, 1)
         caution = label(
-            "生成時の台本はエンジンのログに残る場合があります。公開前に話者の規約を確認してください。",
+            "WAV 名に台本冒頭が入り、エンジンのログに台本が残る場合があります。機密情報は入力しないでください。",
             "hint",
         )
         caution.setWordWrap(True)
@@ -403,7 +403,15 @@ class VoiceDialog(QDialog):
         try:
             area = self.editor.managed()
             if area is not None:
-                path, owner = area.new_file("audio", ".wav", "narration")
+                folder = area.directory("assets/audio")
+                owner = dict(area.dirs)["assets/audio"]
+                path = voice_filename.suggest(
+                    folder,
+                    self.styles.currentData()[0],
+                    self.script.toPlainText(),
+                    self.editor.project.assets,
+                )
+                area.guard(path, owner)
                 filename = str(path)
 
                 def guard():
@@ -412,7 +420,14 @@ class VoiceDialog(QDialog):
                 filename, _ = QFileDialog.getSaveFileName(
                     self,
                     "ナレーションを新しい WAV に保存",
-                    "",
+                    str(
+                        voice_filename.suggest(
+                            export_path.initial_folder(),
+                            self.styles.currentData()[0],
+                            self.script.toPlainText(),
+                            self.editor.project.assets,
+                        )
+                    ),
                     "WAV (*.wav)",
                     options=QFileDialog.Option.DontConfirmOverwrite
                     | QFileDialog.Option.DontResolveSymlinks,

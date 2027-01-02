@@ -16,7 +16,7 @@ from PySide6.QtWidgets import QApplication, QFileDialog, QMenu, QMessageBox, QPl
 
 from fmx import credits, storage
 from tests.test_ui import choose, click, settle, wait_until
-from tests.test_voicevox_ui import TEST_UUID
+from tests.test_voicevox_ui import TEST_UUID, dummy_png
 
 pytest_plugins = ["tests.test_ui", "tests.test_voicevox_ui"]
 
@@ -46,6 +46,8 @@ def manga(window, engine):
     click(window, "autoGenerate")
     d = window.manga_dialog
     assert d and d.isVisible()
+    wait_until(lambda: d.job is None)
+    assert d.catalog_ready
     try:
         d.title.setText(TITLE)
         d.genre.setText(GENRE)
@@ -70,10 +72,7 @@ def add_image(dialog, monkeypatch, path, *, append=False):
 
 
 def load_voice(d, engine):
-    assert not engine.calls
-    click(d, "loadSpeakers", wait=False)
-    wait_until(lambda: d.job is None)
-    assert d.styles.count() == 2, d.status.text()
+    assert d.catalog_ready and d.styles.count() == 2, d.status.text()
     QTest.keyClick(d.styles, Qt.Key.Key_End)
     assert "小声" in d.styles.currentText()
     assert d.styles.itemIcon(1).pixmap(36).toImage().pixelColor(18, 18).green() == 200
@@ -115,7 +114,7 @@ def test_narrated_scenes_credits_and_reopen(window, manga, engine, output, still
     add_image(d, monkeypatch, second, append=True)
     assert not d.confirmed.isChecked()
     d.confirmed.setChecked(True)
-    assert not d.generate.isEnabled()
+    assert d.generate.isEnabled()  # Automatic catalog is already ready without a click.
     load_voice(d, engine)
     description = generate(window, d)
     p = window.project
@@ -226,7 +225,7 @@ def test_silent_requires_images_and_permission(window, manga, engine, output, st
     assert all(len(c.text.splitlines()) <= 2 for c in captions)
     assert sum(c.text.count("猫") for c in captions) == 20
     assert all(not c.cover for c in clips(window.project, "video"))
-    assert not list(output.rglob("*.wav")) and not engine.calls
+    assert not list(output.rglob("*.wav")) and all(call[0] == "GET" for call in engine.calls)
     assert "VOICEVOX" not in description and TITLE in description and "紹介URL未入力" in description
 
 
@@ -268,6 +267,7 @@ def test_refuse_to_discard_current_edit(window, engine, output, still, monkeypat
     before = deepcopy(window.project)
     click(window, "autoGenerate")
     d = window.manga_dialog
+    wait_until(lambda: d.job is None)
     add_image(d, monkeypatch, still)
     d.confirmed.setChecked(True)
     d.silent.setChecked(True)
@@ -276,7 +276,7 @@ def test_refuse_to_discard_current_edit(window, engine, output, still, monkeypat
         click(d, "generateManga", wait=False)
         wait_until(lambda: window.manga_dialog is None or d.job is None)
     assert window.manga_dialog is None
-    assert window.project == before and window.path is None and not engine.calls
+    assert window.project == before and window.path is None and all(c[0] == "GET" for c in engine.calls)
     (generated,) = output.rglob("*.fmx")
     assert storage.load(generated).duration == 1800
 
@@ -318,11 +318,12 @@ def test_interrupted_engine_does_not_publish(window, manga, engine, output, stil
         assert ("60秒" if case == "too_long" else "不正") in d.status.text()
 
 
-def test_another_editor_saves_during_discard_question(window, dialogs, output, still, monkeypatch):
+def test_another_editor_saves_during_discard_question(window, dialogs, output, still, monkeypatch, engine):
     click(window, "addText")
     before = deepcopy(window.project)
     click(window, "autoGenerate")
     d = window.manga_dialog
+    wait_until(lambda: d.job is None)
     add_image(d, monkeypatch, still)
     d.confirmed.setChecked(True)
     d.silent.setChecked(True)
@@ -380,12 +381,18 @@ def test_manga_wrong_server_before_load_and_after_selection(manga, engine, outpu
     add_image(d, monkeypatch, still)
     d.confirmed.setChecked(True)
     original = engine.manifest
+    previous = d.styles.currentData()
+    engine.calls.clear()
     engine.manifest = {}
     click(d, "loadSpeakers", wait=False)
     wait_until(lambda: d.job is None)
-    assert not d.styles.count() and engine.calls == [("GET", "/engine_manifest", {}, b"")]
+    assert not d.catalog_ready and not d.generate.isEnabled()
+    assert d.styles.currentData() == previous and engine.calls == [("GET", "/engine_manifest", {}, b"")]
+    assert "再取得" in d.voice_status.text()
     engine.manifest = original
     engine.calls.clear()
+    click(d, "loadSpeakers", wait=False)
+    wait_until(lambda: d.job is None)
     load_voice(d, engine)
     engine.manifest = {}
     click(d, "generateManga", wait=False)
@@ -655,3 +662,90 @@ def test_remove_context_cancel_then_confirm(manga, still, monkeypatch):
     menu("remove")
     assert not d.images and not d.confirmed.isChecked() and still.is_file()
     assert d.draft().lines == before.lines
+
+
+def test_automatic_full_catalog_and_previous_selection(window, engine):
+    from uuid import UUID
+
+    for group in range(3):
+        uuid = str(UUID(int=100 + group))
+        keys = (100 + group * 2, 101 + group * 2)
+        engine.speakers.append(
+            {
+                "name": f"話者{group}",
+                "speaker_uuid": uuid,
+                "styles": [{"name": "標準", "id": keys[0]}, {"name": "小声", "id": keys[1]}],
+            }
+        )
+        engine.extra_art[uuid] = {
+            "portrait": dummy_png((25, 50, 75)),
+            "style_infos": [{"id": key, "icon": dummy_png((key, 30, 50))} for key in keys],
+        }
+    click(window, "autoGenerate")
+    d = window.manga_dialog
+    wait_until(lambda: d.job is None)
+    assert d.catalog_ready and d.styles.count() == 8
+    assert sum(c[1] == "/speaker_info" for c in engine.calls) == 4
+    assert all(c[0] == "GET" for c in engine.calls)
+    for i in range(2, 8):
+        assert d.styles.itemIcon(i).pixmap(36).toImage().pixelColor(18, 18).red() == 98 + i
+    d.styles.setCurrentIndex(7)
+    chosen = d.styles.currentData()
+    d.reject()
+    engine.calls.clear()
+    click(window, "autoGenerate")
+    d = window.manga_dialog
+    wait_until(lambda: d.job is None)
+    assert d.styles.currentData() == chosen and sum(c[1] == "/speaker_info" for c in engine.calls) == 4
+    d.reject()
+
+
+def test_auto_catalog_late_result_after_close_is_not_applied(window, engine, monkeypatch):
+    from fmx import voice_art
+
+    entered, release = Event(), Event()
+    real = voice_art.catalog
+
+    def delayed(*args, **kwargs):
+        result = real(*args, **kwargs)
+        entered.set()
+        assert release.wait(5)
+        return result
+
+    monkeypatch.setattr(voice_art, "catalog", delayed)
+    click(window, "autoGenerate", wait=False)
+    d = window.manga_dialog
+    try:
+        wait_until(entered.is_set)
+        assert d.lines[0].isEnabled() and not d.generate.isEnabled()
+        d.fetch()  # Repeated retry while busy is ignored.
+        d.reject()
+    finally:
+        release.set()
+    wait_until(lambda: window.manga_dialog is None)
+    assert all(c[0] == "GET" for c in engine.calls)
+    assert sum(c[1] == "/speakers" for c in engine.calls) == 1
+
+
+def test_catalog_missing_optional_image_keeps_valid_style(window, engine):
+    from uuid import UUID
+
+    uuid = str(UUID(int=999))
+    engine.speakers.append(
+        {
+            "name": "画像なし話者",
+            "speaker_uuid": uuid,
+            "styles": [{"name": "標準", "id": 99}],
+        }
+    )
+    engine.extra_art[uuid] = None
+    click(window, "autoGenerate")
+    d = window.manga_dialog
+    wait_until(lambda: d.job is None)
+    assert d.catalog_ready and d.styles.count() == 3
+    d.styles.setCurrentIndex(2)
+    wait_until(lambda: d.job is None)
+    assert d.styles.currentData() == ("画像なし話者", 99)
+    assert not d.styles.itemIcon(2).isNull() and "再取得" in d.voice_status.text()
+    assert not any(c[0] == "POST" for c in engine.calls)
+    d.reject()

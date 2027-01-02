@@ -76,7 +76,7 @@ def test_running_voice_is_cancelled_before_the_exit_check(
     assert not target.exists() and not window.close_after_dialog
 
 
-def test_generation_that_wins_the_race_does_not_replace_the_edit(window, prompts, tmp_path):
+def test_generation_that_wins_the_race_does_not_replace_the_edit(window, prompts, tmp_path, engine):
     from fmx.model import Project
 
     texts, answers = prompts
@@ -84,6 +84,7 @@ def test_generation_that_wins_the_race_does_not_replace_the_edit(window, prompts
     before = window.project
     click(window, "autoGenerate")
     dialog = window.manga_dialog
+    wait_until(lambda: dialog.job is None)
     dialog.result_project = Project(), tmp_path / "project.fmx"
     window.close_after_dialog = True
     dialog.accept()

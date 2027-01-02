@@ -85,6 +85,7 @@ class MangaDialog(QDialog):
     def __init__(self, editor, worker):
         super().__init__(editor)
         self.worker = worker
+        self.template_switch = None
         self.job = self.result_project = None
         self.images = self.digests = ()
         self.thumbnails = []
@@ -107,7 +108,7 @@ class MangaDialog(QDialog):
         content = QVBoxLayout(self.form)
         content.setContentsMargins(0, 0, 0, 0)
         content.setSpacing(10)
-        self.template = combo(["漫画紹介（縦型／約60秒）"], "mangaTemplate")
+        self.template = combo(["漫画紹介（縦型／約60秒）", "物語（短編・縦型）"], "mangaTemplate")
         self.edit_scene = combo([f"{i:02}  {scene}" for i, scene in enumerate(SCENES, 1)], "mangaEditScene")
         self.edit_scene.setAccessibleName("生成後に開く場面")
         self.edit_scene.setToolTip("選んだ場面の先頭字幕をタイムラインで開きます。全5場面が生成されます。")
@@ -148,8 +149,30 @@ class MangaDialog(QDialog):
         self.silent.toggled.connect(self.update_controls)
         self.styles.currentIndexChanged.connect(self.selection_changed)
         self.edit_scene.currentIndexChanged.connect(self.highlight_scene)
+        self.template.currentIndexChanged.connect(self.switch_template)
         self.highlight_scene(0)
         self.paint_previews()
+
+    def switch_template(self, index):
+        if index != 1 or self.job:
+            return
+        changed = (
+            self.images
+            or tuple(edit.toPlainText() for edit in self.lines) != DEFAULT_LINES
+            or self.title.text() != "星を届ける夜"
+            or self.genre.text() != "ファンタジー"
+            or self.work_url.text()
+            or self.referral.text()
+        )
+        if changed and not self.parent().ask(
+            "別テンプレートに切り替えますか？編集中の内容は保存されません。"
+        ):
+            self.template.blockSignals(True)
+            self.template.setCurrentIndex(0)
+            self.template.blockSignals(False)
+            return
+        self.template_switch = "story"
+        self.reject()
 
     def highlight_scene(self, index):
         for i, shot in enumerate(self.shots):

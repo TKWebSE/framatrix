@@ -30,7 +30,8 @@ def test_redirected_movies_is_used_for_project_and_mp4(editor, tmp_path, monkeyp
     click(editor, "exportVideo")
     assert not manual.exists() and not list(folder.iterdir())
     click(editor, "exportVideo")
-    assert prompts[0] == str(folder)
+    assert Path(prompts[0]).parent == folder
+    assert re.fullmatch(r"\d{6}_\d{4}_無題プロジェクト\.fmx", Path(prompts[0]).name)
     for proposal in prompts[1:]:
         assert Path(proposal).parent == folder
         assert re.fullmatch(r"\d{8}_\d{6}(_\d{3,})?\.mp4", Path(proposal).name)

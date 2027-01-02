@@ -13,7 +13,7 @@ from tests.test_security_ui import editor  # noqa: F401
 from tests.test_ui import click
 
 
-def test_redirected_movies_is_used_for_mp4_only(editor, tmp_path, monkeypatch):  # noqa: F811
+def test_redirected_movies_is_used_for_project_and_mp4(editor, tmp_path, monkeypatch):  # noqa: F811
     folder = tmp_path / "移動したビデオ"
     folder.mkdir()
     manual = tmp_path / "別の場所.mp4"
@@ -30,7 +30,7 @@ def test_redirected_movies_is_used_for_mp4_only(editor, tmp_path, monkeypatch): 
     click(editor, "exportVideo")
     assert not manual.exists() and not list(folder.iterdir())
     click(editor, "exportVideo")
-    assert prompts[0] == ""
+    assert prompts[0] == str(folder)
     for proposal in prompts[1:]:
         assert Path(proposal).parent == folder
         assert re.fullmatch(r"\d{8}_\d{6}(_\d{3,})?\.mp4", Path(proposal).name)

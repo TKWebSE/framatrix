@@ -555,17 +555,32 @@ class MainWindow(QMainWindow):
                 self.warn(error)
         dialog.deleteLater()
 
+    def project_dialog_start(self, *, writing, recovery=False):
+        path = None if recovery else self.path
+        if path is not None:
+            try:
+                self.managed()
+            except ValueError:
+                path = None  # Do not center a dialog on replaced management.
+        return str(project_folder.dialog_start(path, writing=writing))
+
     def open(self):
         if not self.discard():
             return
-        path, _ = QFileDialog.getOpenFileName(self, "プロジェクトを開く", "", PROJECT)
-        if path:
-            try:
+        try:
+            path, _ = QFileDialog.getOpenFileName(
+                self,
+                "プロジェクトを開く",
+                self.project_dialog_start(writing=False),
+                PROJECT,
+                options=QFileDialog.Option.DontResolveSymlinks,
+            )
+            if path:
                 area = project_folder.for_project(Path(path))
                 project, revision = storage.load_with_revision(path)
                 self.replace(project, Path(path), revision, managed_area=area)
-            except (ValueError, OSError) as e:
-                self.warn(e)
+        except (ValueError, OSError) as e:
+            self.warn(e)
 
     def destination(self, title, pattern, ext, *, exclusive=False):
         initial = ""
@@ -573,6 +588,9 @@ class MainWindow(QMainWindow):
         if ext == ".mp4":
             area = self.managed()
             initial = suggest_mp4(area.directory("exports") if area else None)
+            options |= QFileDialog.Option.DontResolveSymlinks
+        elif ext == ".fmx":
+            initial = self.project_dialog_start(writing=True, recovery=exclusive)
             options |= QFileDialog.Option.DontResolveSymlinks
         name, _ = QFileDialog.getSaveFileName(self, title, initial, pattern, options=options)
         if not name:

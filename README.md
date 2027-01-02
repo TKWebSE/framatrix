@@ -22,6 +22,10 @@ Windows PCで動画を編集し、素材・音声・字幕を組み合わせて�
 
 ![上部で話者を選び、中央で台本を編集するナレーション画面。Linux Qt と模擬エンジンで撮影](docs/screenshots/voice-narration.png)
 
+台本欄の「▷ 試聴再生」で保存・配置なしに声を確認し、「■ 停止」で生成・再生を中断できます。試聴中の入力変更・閉じる操作でも停止します。
+
+![Windows Qt の VOICEVOX ナレーション試聴画面。模擬話者と合成試験用音声、出力はモックで撮影](docs/screenshots/voice-preview.png)
+
 未接続でも台本を書き始められます。画面を開いたまま公式版を起動して「話者を再取得」を押すと、台本を残して続けられます。閉じると台本は消えます。
 
 ![エンジン未起動時の接続案内と入力中の台本。Linux Qt で撮影](docs/screenshots/voice-offline.png)

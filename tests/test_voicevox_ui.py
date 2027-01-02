@@ -178,6 +178,7 @@ def editor(app, engine, monkeypatch):
     monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Yes)
     monkeypatch.setattr(QMessageBox, "warning", lambda *_: QMessageBox.StandardButton.Ok)
     with editing_window() as window:
+        window.ask_unsaved = lambda: "discard"
         try:
             yield window
         finally:

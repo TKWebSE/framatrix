@@ -40,6 +40,7 @@ from .modes import ModeDialog, mode_name, over_short_limit
 from .portrait import drop_asset
 from .portrait_panel import PortraitPanel
 from .preview import ProxyCache, source_identity
+from .project_save_path import project_name, suggest_fmx
 from .scene_dialog import SceneDialog
 from .srt_dialog import SrtDialog
 from .story_dialog import StoryDialog
@@ -137,6 +138,7 @@ class MainWindow(QMainWindow):
         self.scene_dialog = None
         self.job = self.pending = None
         self.closing = False
+        self.confirming_close = False
         self.close_after_dialog = False
         self.found = {}  # Source path -> usable, so edits do not re-check every file.
         self.cache = TemporaryDirectory(prefix="framatrix-", ignore_cleanup_errors=True)
@@ -491,8 +493,40 @@ class MainWindow(QMainWindow):
             == QMessageBox.StandardButton.Yes
         )
 
+    def ask_unsaved(self):
+        prompt = QMessageBox(self)
+        prompt.setWindowTitle("FRAMATRIX")
+        prompt.setIcon(QMessageBox.Icon.Question)
+        prompt.setText("未保存の変更があります。")
+        action = "閉じる" if self.confirming_close else "続ける"
+        prompt.setInformativeText(f"編集中の内容を保存して{action}か、破棄するか選択してください。")
+        save = prompt.addButton("保存して" + action, QMessageBox.ButtonRole.AcceptRole)
+        discard = prompt.addButton("破棄して" + action, QMessageBox.ButtonRole.DestructiveRole)
+        cancel = prompt.addButton("キャンセル", QMessageBox.ButtonRole.RejectRole)
+        prompt.setDefaultButton(cancel)
+        prompt.setEscapeButton(cancel)
+        prompt.exec()
+        selected = prompt.clickedButton()
+        if selected is save:
+            return "save"
+        if selected is discard:
+            return "discard"
+        return "cancel"
+
     def discard(self):
-        return self.project == self.saved or self.ask("未保存の変更を破棄しますか？")
+        if self.project == self.saved:
+            return True
+        snapshot = self.project
+        context = (self.path, self.file_revision, self.managed_area)
+        choice = self.ask_unsaved()
+        if self.project is not snapshot or context != (self.path, self.file_revision, self.managed_area):
+            self.message("確認中に編集内容が変更されました。もう一度操作してください。")
+            return False
+        if choice == "discard":
+            return True
+        if choice == "save":
+            return self.save(expected=snapshot)
+        return False
 
     def update_title(self):
         name = self.path.name if self.path else "新規プロジェクト"
@@ -590,7 +624,8 @@ class MainWindow(QMainWindow):
             initial = suggest_mp4(area.directory("exports") if area else None)
             options |= QFileDialog.Option.DontResolveSymlinks
         elif ext == ".fmx":
-            initial = self.project_dialog_start(writing=True, recovery=exclusive)
+            folder = self.project_dialog_start(writing=True, recovery=exclusive)
+            initial = suggest_fmx(folder, project_name(self.project, self.path))
             options |= QFileDialog.Option.DontResolveSymlinks
         name, _ = QFileDialog.getSaveFileName(self, title, initial, pattern, options=options)
         if not name:
@@ -610,7 +645,8 @@ class MainWindow(QMainWindow):
             return None
         return path, exists
 
-    def save(self, as_new=False):
+    def save(self, as_new=False, *, expected=None):
+        context = (self.path, self.file_revision, self.managed_area)
         try:
             area = self.managed_area
             recovery = False
@@ -633,6 +669,12 @@ class MainWindow(QMainWindow):
                 )
             )
             if result:
+                if expected is not None:
+                    require(
+                        self.project is expected
+                        and context == (self.path, self.file_revision, self.managed_area),
+                        "保存先の選択中に編集内容が変更されました。もう一度保存してください。",
+                    )
                 path, overwrite = result
                 same = self.path is not None and Path(path) == Path(self.path)
 
@@ -661,8 +703,10 @@ class MainWindow(QMainWindow):
                     )
                 else:
                     self.message(f"保存しました   {path}")
+                return True
         except (ValueError, OSError) as e:
             self.warn(e)
+        return False
 
     def auto_generate(self):
         self.autoplay = False
@@ -1572,7 +1616,7 @@ class MainWindow(QMainWindow):
         self.close()
 
     def closeEvent(self, event):
-        if self.close_after_dialog:
+        if self.close_after_dialog or self.confirming_close:
             event.ignore()
             return
         dialog = self.manga_dialog or self.voice_dialog or self.scene_dialog or self.srt_dialog
@@ -1594,13 +1638,26 @@ class MainWindow(QMainWindow):
                 QTimer.singleShot(0, after_result)
                 event.ignore()
                 return
-        if not self.closing and not self.discard():
-            event.ignore()
-            return
-        if self.job:
-            if self.job.kind not in BACKGROUND and not self.ask("処理を中止して終了しますか？"):
-                event.ignore()
-                return
+        if not self.closing:
+            snapshot = self.project
+            self.confirming_close = True
+            try:
+                if not self.discard():
+                    event.ignore()
+                    return
+                if (
+                    self.job
+                    and self.job.kind not in BACKGROUND
+                    and not self.ask("処理を中止して終了しますか？")
+                ):
+                    event.ignore()
+                    return
+                if self.project is not snapshot:
+                    self.message("確認中に編集内容が変更されました。もう一度操作してください。")
+                    event.ignore()
+                    return
+            finally:
+                self.confirming_close = False
         if self.job:  # The confirmation dialog runs a nested Qt event loop.
             self.closing = True
             self.cancel()

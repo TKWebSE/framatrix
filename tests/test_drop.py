@@ -26,6 +26,7 @@ def editor(app, monkeypatch):
         lambda _w, _title, text: warnings.append(text) or QMessageBox.StandardButton.Ok,
     )
     w = MainWindow()
+    w.ask_unsaved = lambda: "discard"
     w.resize(1440, 960)
     w.show()
     app.processEvents()

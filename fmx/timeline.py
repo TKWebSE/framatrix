@@ -8,7 +8,7 @@ from PySide6.QtCore import QEvent, QLine, QPoint, QRect, Qt, Signal
 from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPen, QPolygon
 from PySide6.QtWidgets import QAbstractScrollArea
 
-from .model import snap
+from .model import KINDS, Clip, snap
 from .overview import Overview
 from .workbench_style import GLASS_LIFT, GLASS_SHADE, TRACK_STYLE
 from .workbench_style import TOKENS as T
@@ -20,6 +20,12 @@ NAME_BACKING = QColor(12, 14, 20, 170)
 def timecode(frame, fps):
     seconds, f = divmod(frame, fps)
     return f"{seconds // 3600:02}:{seconds // 60 % 60:02}:{seconds % 60:02}:{f:02}"
+
+
+def asset_clip(project, index, start):
+    asset = project.assets[index]
+    length = 3 * project.fps if asset.kind == "image" else int(asset.duration * project.fps + 1e-6)
+    return Clip(asset=index, start=start, length=length)
 
 
 class Timeline(QAbstractScrollArea):
@@ -38,6 +44,7 @@ class Timeline(QAbstractScrollArea):
         self.setAccessibleDescription(
             "左右キーでフレーム移動。ナレーションの単一選択中は Tab で次、Shift+Tab で前。クリップはドラッグで移動・トリム。"
         )
+        self.placement = None
         self.project = None
         self.extra = set()
         self.lane, self.clip, self.head = -1, -1, 0
@@ -60,6 +67,7 @@ class Timeline(QAbstractScrollArea):
     def sync(self, project, lane, clip):
         if project is not self.project:
             self.drag = None
+            self.placement = None
             self.overview.forget()
         self.extra.clear()
         self.project, self.lane, self.clip = project, lane, clip
@@ -327,7 +335,54 @@ class Timeline(QAbstractScrollArea):
                 round((right - left) * self.zoom),
                 self.row - 6,
             )
+        if self.placement:
+            lane, c = self.placement
+            r = self.rect(lane, c)
+            p.setClipRect(self.left, self.top, max(0, w - self.left), max(0, h - self.top))
+            p.setPen(QPen(QColor(T["accent"]), 2, Qt.PenStyle.DashLine))
+            p.fillRect(r, QColor(24, 120, 110, 165))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRect(r)
+            p.drawText(
+                r.adjusted(6, 0, 0, 0), Qt.AlignmentFlag.AlignVCenter, timecode(c.start, self.project.fps)
+            )
         p.end()
+
+    def set_placement(self, target):
+        if self.placement != target:
+            self.placement = target
+            self.viewport().update()
+
+    def place_at(self, index, point):
+        x, y = point.toTuple()
+        lane = self.lane_at(y)
+        project = self.project
+        if (
+            x < self.left
+            or y < self.top
+            or not self.viewport().rect().contains(point)
+            or not 0 <= lane < len(project.tracks)
+        ):
+            return None
+        asset = project.assets[index]
+        if asset.kind not in KINDS[project.tracks[lane].kind]:
+            return None
+        c = asset_clip(project, index, self.at(x))
+        if self.snapping:
+            c.start = self.snapped(c.start, c, True)
+        if c.length < 1 or c.end > 86400 * project.fps:
+            return None
+        return lane, c
+
+    def snapped(self, pos, c, moving):
+        points = {0, self.head}
+        for t in self.project.tracks:
+            for a in t.clips:
+                if a is not c:
+                    points.update((a.start, a.end))
+        if moving:
+            points |= {f - c.length for f in points}
+        return max(0, snap(pos, points, 7 / self.zoom))
 
     def draw_overview(self, p, r, c, mark, muted):
         """Small pictures of a video or image and the waveform of its sound, inside the clip."""
@@ -605,14 +660,7 @@ class Timeline(QAbstractScrollArea):
         other = min(len(self.project.tracks) - 1, max(0, self.lane_at(y))) if mode == "move" else lane
         pos = (c.end if mode == "right" else c.start) + round((x - origin) / self.zoom)
         if self.snapping:
-            points = {0, self.head}
-            for t in self.project.tracks:
-                for a in t.clips:
-                    if a is not c:
-                        points.update((a.start, a.end))
-            if mode == "move":
-                points |= {f - c.length for f in points}
-            pos = snap(pos, points, 7 / self.zoom)
+            pos = self.snapped(pos, c, mode == "move")
         if mode != "move":
             pos = max(c.start + (mode == "right"), min(c.end - (mode == "left"), pos))
         self.drag = (mode, lane, j, origin, other, max(0, pos))

@@ -1,6 +1,6 @@
 """Manual, local manga template. Only the selected narration goes to VOICEVOX."""
 
-from PySide6.QtCore import QMimeData, QSize, Qt
+from PySide6.QtCore import QMimeData, QSignalBlocker, QSize, Qt
 from PySide6.QtGui import QDrag, QImageReader, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -259,7 +259,7 @@ class MangaDialog(QDialog):
         self.cover.toggled.connect(self.update_previews)
         self.direction.currentIndexChanged.connect(self.update_previews)
         self.silent.toggled.connect(self.update_controls)
-        self.advert.toggled.connect(self.update_controls)
+        self.advert.toggled.connect(self.choose_advert)
         self.styles.currentIndexChanged.connect(self.selection_changed)
         self.template.currentIndexChanged.connect(self.switch_template)
         self.paint_previews()
@@ -407,6 +407,7 @@ class MangaDialog(QDialog):
         note.setWordWrap(True)
         layout.addWidget(note)
         layout.addStretch()
+        self.advert_choice = False
         self.advert = QCheckBox("広告・PR（報酬つきの紹介）")
         self.advert.setObjectName("mangaAdvert")
         self.advert.setToolTip(
@@ -558,10 +559,18 @@ class MangaDialog(QDialog):
             return "VOICEVOX を起動して「話者を再取得」を押してください。"
         return ""
 
+    def choose_advert(self, checked):
+        if not self.referral.text().strip():
+            self.advert_choice = checked
+        self.update_controls()
+
     def update_controls(self):
-        if self.referral.text().strip() and not self.advert.isChecked():
-            # A referral link is a paid or rewarded introduction. Never label it as non-advertising.
-            self.advert.setChecked(True)
+        # A referral link is a paid or rewarded introduction: show it as an advert while the link
+        # is there, and go back to the user's own choice once the link is removed.
+        forced = bool(self.referral.text().strip())
+        if self.advert.isChecked() != (forced or self.advert_choice):
+            with QSignalBlocker(self.advert):
+                self.advert.setChecked(forced or self.advert_choice)
         draft = self.draft()
         issue = self.issue(draft)
         valid = all(1 <= len(line) <= 100 for line in draft.lines)

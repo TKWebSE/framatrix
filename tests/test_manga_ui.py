@@ -207,8 +207,10 @@ def test_silent_needs_images_but_no_checkbox(window, manga, engine, output, stil
     assert d.generate.isEnabled()
     for value in ("http://example.com/abc", "https://127.0.0.1/private"):
         d.referral.setText(value)
-        assert not d.generate.isEnabled()
+        assert not d.generate.isEnabled() and d.advert.isChecked() and not d.advert.isEnabled()
     d.referral.clear()
+    # Removing the link returns to the user's own choice (#136).
+    assert not d.advert.isChecked() and d.advert.isEnabled()
     for script in (" ", "猫" * 101):
         d.lines[0].setPlainText(script)
         assert not d.generate.isEnabled()

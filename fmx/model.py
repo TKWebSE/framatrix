@@ -29,6 +29,7 @@ class Speech:
     uuid: str | None
     style: str
     key: int
+    tuning: str = ""
 
 
 @dataclass
@@ -331,6 +332,11 @@ def validate(p):
                 voicevox.name(v.speaker)
                 voicevox.name(v.style)
                 voicevox.check_id(v.key)
+                require(type(v.tuning) is str and v.tuning.isascii())
+                if v.tuning:
+                    from .accent import check_data
+
+                    check_data(v.tuning)
             except voicevox.VoiceError as error:
                 raise ValueError("ナレーションの編集情報が不正です") from error
         string(a.image_digest, 64)

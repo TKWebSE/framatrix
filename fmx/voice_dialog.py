@@ -17,7 +17,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from . import export_path, voice_art, voice_filename, voice_start, voicevox
+from . import accent, export_path, voice_art, voice_filename, voice_start, voicevox
+from .accent_dialog import AccentDialog
 from .controls import button, combo, label, row
 from .model import Credit, Speech
 from .voice_preview import AudioPreview
@@ -46,6 +47,9 @@ class VoiceDialog(QDialog):
     def __init__(self, editor, worker, target=None):
         super().__init__(editor)
         self.editor, self.worker = editor, worker
+        self.tuning = ""
+        self.tuned_for = None
+        self.accent_dialog = None
         self.target = target
         self.source = editor.project
         self.previous = None
@@ -134,12 +138,20 @@ class VoiceDialog(QDialog):
         self.status = label("公式版を確認中…", "voiceStatus")
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
+        self.accent_button = button("アクセント編集", "accent", self.analyze)
         self.play_voice = button(
             "▷ 試聴再生", "playVoice", self.play_preview, "選んだ話者で台本を試聴（保存・配置なし）"
         )
         self.stop_voice = button("■ 停止", "stopVoice", self.stop_preview, "試聴の生成・再生を停止")
         layout.addWidget(
-            row(label("台本", "panelTitle"), None, self.count, self.play_voice, self.stop_voice)
+            row(
+                label("台本", "panelTitle"),
+                None,
+                self.count,
+                self.accent_button,
+                self.play_voice,
+                self.stop_voice,
+            )
         )
         layout.addWidget(self.script, 1)
         caution = label(
@@ -156,6 +168,8 @@ class VoiceDialog(QDialog):
             old = self.source.assets[c.asset].speech
             self.previous = (old.uuid, old.speaker, old.key)
             self.script.setPlainText(old.script)
+            self.tuned_for = self.previous
+            self.tuning = old.tuning
             self.setWindowTitle("ナレーションを再編集")
             self.generate.setText("変更を適用")
             summary = label(
@@ -268,7 +282,9 @@ class VoiceDialog(QDialog):
         self.load.setEnabled(idle and self.preview is None and not self.service.job)
         self.settings.setEnabled(self.load.isEnabled())
         self.settings.setText("自動準備を解除" if self.service.approved else "自動準備を設定")
-        self.script.setReadOnly(not idle and self.job.kind == "音声を生成")
+        self.script.setReadOnly(
+            not idle and self.job.kind in ("音声を生成", "読みを解析", "アクセントを調整")
+        )
         self.styles.setEnabled(idle and bool(self.styles.count()))
         self.portrait.setEnabled(self.styles.isEnabled())
         self.cancel.setText("閉じる" if idle else "中止")
@@ -292,6 +308,8 @@ class VoiceDialog(QDialog):
         can_generate = idle and self.preview is None and bool(data) and voicevox.valid_script(text)
         self.generate.setEnabled(can_generate)
         self.play_voice.setEnabled(can_generate)
+        self.accent_button.setEnabled(can_generate)
+        self.accent_button.setText("アクセント編集済" if self.tuning else "アクセント編集")
         self.stop_voice.setEnabled(
             self.preview is not None
             or (not idle and self.job.kind == PREVIEW and not self.engine.stopped.is_set())
@@ -337,6 +355,9 @@ class VoiceDialog(QDialog):
             return
         choice = self.choices[index]
         self.previous = self.editor.last_voice = (choice.uuid, choice.name, choice.key)
+        if self.tuned_for != self.previous:
+            self.tuning = ""
+            self.update_controls()
         self.show_art_status()
         if choice.uuid is None or choice.key in self.attempted:
             return
@@ -361,7 +382,35 @@ class VoiceDialog(QDialog):
         if self.service.approved:
             self.status.setText("公式エンジンを準備して話者を取得中…")
 
+    def analyze(self):
+        engine = self.engine = voicevox.Engine()
+        style = self.styles.currentData()[1]
+        script = self.script.toPlainText()
+
+        def query(*_):
+            voice_start.verify(engine)
+            return engine.analyze(script, style, strict=True)
+
+        self.run("読みを解析", query)
+
+    def apply_accent(self, d):
+        if d.rows == d.defaults:
+            self.tuning = ""
+            self.update_controls()
+            self.show_art_status()
+            return
+        base, old, rows = d.base, d.old, d.rows
+        style = self.styles.currentData()[1]
+        engine = self.engine = voicevox.Engine()
+
+        def adjust(*_):
+            voice_start.verify(engine)
+            return accent.adjust(engine, style, base, old, rows)
+
+        self.run("アクセントを調整", adjust)
+
     def script_changed(self):
+        self.tuning = ""
         self.stop_preview()
         self.update_controls()
 
@@ -373,9 +422,15 @@ class VoiceDialog(QDialog):
         self.engine = engine = voicevox.Engine()
         style_id = data[1]
 
+        tuning = self.tuning
+
         def synthesize(stop, report):
             voice_start.verify(engine)
-            return engine.synthesize(text, style_id)
+            return (
+                engine.synthesize(text, style_id, tuning=tuning)
+                if tuning
+                else engine.synthesize(text, style_id)
+            )
 
         self.run(PREVIEW, synthesize)
 
@@ -468,7 +523,9 @@ class VoiceDialog(QDialog):
         )
 
         choice = self.choices[self.styles.currentIndex()]
-        speech = Speech(self.script.toPlainText(), choice.name, choice.uuid, choice.style, choice.key)
+        speech = Speech(
+            self.script.toPlainText(), choice.name, choice.uuid, choice.style, choice.key, self.tuning
+        )
         target = self.target
         if self.source is not self.editor.project:
             self.status.setText("編集中のプロジェクトが変わりました。開き直してください。")
@@ -510,6 +567,21 @@ class VoiceDialog(QDialog):
             if message == voicevox.OFFLINE:
                 message += " 起動後に「話者を再取得」を押してください。入手先は「利用条件」にあります。"
             self.status.setText(message)
+        elif job.kind in ("読みを解析", "アクセントを調整"):
+            if self.engine.stopped.is_set() or self.editor.close_after_dialog:
+                self.status.setText("中止しました。")
+                return
+            self.show_art_status()
+            if job.kind == "読みを解析":
+                d = self.accent_dialog = AccentDialog(self, job.result, self.tuning)
+                d.accepted.connect(lambda: self.apply_accent(d))
+                d.finished.connect(d.deleteLater)
+                d.open()
+            else:
+                self.tuning = job.result
+                self.tuned_for = self.previous
+                self.update_controls()
+                self.status.setText("アクセントを適用しました。試聴して確認してください。")
         elif job.kind == "実行ファイルを確認":
             # GUI cancellation can arrive after hashing finished but before result delivery.
             if self.engine.stopped.is_set() or self.editor.close_after_dialog:

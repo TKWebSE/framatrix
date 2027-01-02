@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMenu,
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
@@ -123,8 +124,21 @@ class ImageSlot(QLabel):
         else:
             super().mouseDoubleClickEvent(event)
 
+    def contextMenuEvent(self, event):
+        if self.index >= len(self.dialog.images) or self.dialog.job:
+            return
+        menu = QMenu(self)
+        remove = menu.addAction("一覧から外す（元ファイルは残す）")
+        if menu.exec(event.globalPos()) is remove:
+            self.dialog.remove_image(self.index)
+        event.accept()
+
     def keyPressEvent(self, event):
-        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+        if event.key() == Qt.Key.Key_Delete:
+            if not event.isAutoRepeat():
+                self.dialog.remove_image(self.index)
+            event.accept()
+        elif event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
             if not event.isAutoRepeat():
                 self.dialog.choose_slot(self.index)
             event.accept()
@@ -333,7 +347,7 @@ class MangaDialog(QDialog):
         layout.addWidget(row(label("画像   1〜5枚", "panelTitle"), None))
         hint = label(
             "空き枠：ダブルクリックで追加 ／ 画像：ダブルクリックで差替\n"
-            "ドロップで追加・画像をドラッグで並べ替え（Enter / Space でも選択）",
+            "ドロップで追加・ドラッグで並替 ／ 右クリック・Deleteで一覧から外す",
             "hint",
         )
         hint.setWordWrap(True)
@@ -434,6 +448,14 @@ class MangaDialog(QDialog):
         entries[right - 1], entries[right] = entries[right], entries[right - 1]
         self.images, self.thumbnails, self.digests = zip(*entries, strict=True)
         self.paint_previews()
+
+    def remove_image(self, index):
+        if self.job or not 0 <= index < len(self.images):
+            return
+        entries = list(zip(self.images, self.thumbnails, self.digests, strict=True))
+        entries.pop(index)
+        self.set_previews(entries)
+        self.slots[min(index, len(entries))].setFocus()
 
     def move_image(self, source, target):
         if self.job or not (0 <= source < len(self.images) and 0 <= target < len(self.images)):

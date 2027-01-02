@@ -9,10 +9,10 @@ from pathlib import Path
 from threading import Event
 
 import pytest
-from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
-from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QImage
+from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt, QTimer, QUrl
+from PySide6.QtGui import QColor, QContextMenuEvent, QDragEnterEvent, QDropEvent, QImage
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QPlainTextEdit
+from PySide6.QtWidgets import QApplication, QFileDialog, QMenu, QMessageBox, QPlainTextEdit
 
 from fmx import credits, storage
 from tests.test_ui import choose, click, settle, wait_until
@@ -595,3 +595,63 @@ def test_preview_cancel_keeps_reviewed_image_and_permission(manga, still, monkey
     wait_until(lambda: d.job is None)
     assert d.draft() == before and "中止" in d.status.text()
     assert selected.is_file()
+
+
+def test_remove_reviewed_slot_preserves_files_and_script(manga, still, monkeypatch):
+    d = manga
+    add_image(d, monkeypatch, still)
+    second = still.with_name("blue.png")
+    image = QImage(90, 160, QImage.Format.Format_RGB32)
+    image.fill(QColor("blue"))
+    assert image.save(str(second))
+    add_image(d, monkeypatch, second, append=True)
+    originals = {p: p.read_bytes() for p in (still, second)}
+    d.confirmed.setChecked(True)
+    before = d.draft()
+
+    # Remove by keyboard; retain remaining reviewed tuple and all script text.
+    QTest.keyClick(d.slots[0], Qt.Key.Key_Delete)
+    assert d.images == (str(second),) and d.digests == (before.digests[1],)
+    assert d.draft().lines == before.lines and not d.confirmed.isChecked()
+    assert all(shot.pixmap().toImage().pixelColor(0, 0) == QColor("blue") for shot in d.shots)
+    assert d.slots[1].text() == "＋"
+    assert originals == {p: p.read_bytes() for p in originals}
+
+    # Last removal clears preview/state without closing the template.
+    d.confirmed.setChecked(True)
+    QTest.keyClick(d.slots[0], Qt.Key.Key_Delete)
+    assert not d.images and not d.digests and not d.confirmed.isChecked()
+    assert d.draft().lines == before.lines and not d.generate.isEnabled()
+    assert all(shot.text() == "＋" for shot in d.shots)
+    assert originals == {p: p.read_bytes() for p in originals}
+
+
+def test_remove_context_cancel_then_confirm(manga, still, monkeypatch):
+    d = manga
+    add_image(d, monkeypatch, still)
+    d.confirmed.setChecked(True)
+    before = d.draft()
+
+    def menu(action):
+        def select():
+            popup = QApplication.activePopupWidget()
+            assert (
+                isinstance(popup, QMenu) and popup.actions()[0].text() == "一覧から外す（元ファイルは残す）"
+            )
+            if action == "cancel":
+                QTest.keyClick(popup, Qt.Key.Key_Escape)
+            else:
+                popup.setActiveAction(popup.actions()[0])
+                QTest.keyClick(popup, Qt.Key.Key_Return)
+
+        QTimer.singleShot(0, select)
+        slot = d.slots[0]
+        pos = slot.rect().center()
+        event = QContextMenuEvent(QContextMenuEvent.Reason.Mouse, pos, slot.mapToGlobal(pos))
+        QApplication.sendEvent(slot, event)
+
+    menu("cancel")
+    assert d.draft() == before
+    menu("remove")
+    assert not d.images and not d.confirmed.isChecked() and still.is_file()
+    assert d.draft().lines == before.lines

@@ -380,9 +380,12 @@ class MangaDialog(QDialog):
         layout.addWidget(row(label("出演キャラ", "panelTitle"), None))
         layout.addWidget(row(self.character, self.characters_button))
         self.fill_characters()
-        self.silent = QCheckBox("無音の下書きにする")
+        self.silent = QCheckBox("音声合成なし")
         self.silent.setObjectName("mangaSilent")
-        layout.addWidget(row(label("ナレーション", "panelTitle"), None, self.silent))
+        from .background_audio import Panel
+
+        self.music = Panel(self)
+        layout.addWidget(row(label("ナレーション", "panelTitle"), None, self.silent, self.music))
         self.load = button(FETCH, "loadSpeakers", self.fetch)
         self.styles = combo([], "mangaStyle")
         self.choices = []
@@ -634,6 +637,7 @@ class MangaDialog(QDialog):
             }
         return {
             "direction": self.direction.currentData(),
+            "background": self.music.value,
             "silent": self.silent.isChecked(),
             "voice": voice,
             "speed": round(self.speed.value(), 2),
@@ -646,6 +650,7 @@ class MangaDialog(QDialog):
     def apply_preset(self, p):
         """Restore the saved defaults. Say plainly what could not be restored."""
         missing = []
+        self.music.restore(p.background)
         self.direction.setCurrentIndex(max(0, self.direction.findData(p.direction)))
         self.silent.setChecked(p.silent)
         self.speed.setValue(p.speed)
@@ -697,7 +702,7 @@ class MangaDialog(QDialog):
         issue = self.issue(draft)
         valid = all(1 <= len(line) <= 100 for line in draft.lines)
         lengths = scene_lengths(draft.lines, [0] * len(SCENES)) if valid else []
-        timing = "無音 60秒" if self.silent.isChecked() else "尺は目安・音声生成後に確定"
+        timing = "音声合成なし 60秒" if self.silent.isChecked() else "尺は目安・音声生成後に確定"
         self.count.setText(f"{timing}   •   全 {sum(map(len, draft.lines))} 文字")
         for i, duration in enumerate(self.durations):
             duration.setText(f"{lengths[i] / FPS:.1f} 秒" if valid else "— 秒")
@@ -846,6 +851,7 @@ class MangaDialog(QDialog):
         if self.job or self.issue(draft):
             return
         try:
+            background = self.music.confirmed(self.parent().ask)
             initial = export_path.initial_folder()
         except (OSError, ValueError) as error:
             self.status.setText(str(error))
@@ -860,7 +866,9 @@ class MangaDialog(QDialog):
             direction = self.direction.currentData()
             self.run(
                 GENERATE,
-                lambda stop, report: build(draft, folder, self.engine, report, direction=direction),
+                lambda stop, report: build(
+                    draft, folder, self.engine, report, direction=direction, background=background
+                ),
             )
 
     def worker_done(self):

@@ -476,8 +476,11 @@ class StoryDialog(QDialog):
         self.asset_paths.setMaximumHeight(100)
         layout.addWidget(label("使用予定の画像パス（生成時にSHA-256を照合）"))
         layout.addWidget(self.asset_paths)
-        self.silent = checkbox("無音の下書きにする（OFFで公式VOICEVOXへ台本を送信）", "storySilent", True)
-        layout.addWidget(self.silent)
+        self.silent = checkbox("音声合成なし（OFFで公式VOICEVOXへ台本を送信）", "storySilent", True)
+        from .background_audio import Panel
+
+        self.music = Panel(self)
+        layout.addWidget(row(self.silent, None, self.music))
         layout.addWidget(
             hint(
                 "使用画像は5種まで、2〜20秒/場面。画像と音声の利用条件は生成後に「クレジット」で確認します。"
@@ -741,6 +744,7 @@ class StoryDialog(QDialog):
         if self.job or self.issue():
             return
         try:
+            background = self.music.confirmed(self.editor.ask)
             initial = export_path.initial_folder()
         except (OSError, ValueError) as error:
             self.status.setText(str(error))
@@ -762,6 +766,7 @@ class StoryDialog(QDialog):
                     report,
                     silent=silent,
                     direction=direction,
+                    background=background,
                 ),
             )
 
@@ -817,12 +822,14 @@ class StoryDialog(QDialog):
         content = {"title": self.title.text().strip(), "theme": self.theme.text().strip()}
         return {
             "direction": self.direction.currentData(),
+            "background": self.music.value,
             "silent": self.silent.isChecked(),
             "content": content if include else None,
         }
 
     def apply_preset(self, p):
         # Scenes and characters stay as they are; each character keeps its own voice.
+        self.music.restore(p.background)
         self.direction.setCurrentIndex(max(0, self.direction.findData(p.direction)))
         self.silent.setChecked(p.silent)
         if p.content is not None:

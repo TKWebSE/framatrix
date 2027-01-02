@@ -26,6 +26,7 @@ class PresetDialog(QDialog):
         self.include = QCheckBox("台本・作品名・URLも含める（画像は含めません）")
         self.include.setObjectName("presetIncludeContent")
         layout.addWidget(self.include)
+        layout.addWidget(hint("BGM 設定にはローカル音源のパスも含まれます。"))
         layout.addWidget(
             row(
                 button("開く", "presetOpen", self.open_selected),

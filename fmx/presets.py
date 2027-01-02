@@ -10,7 +10,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from uuid import uuid4
 
-from . import auto_layout, characters, voicevox
+from . import auto_layout, background_audio, characters, voicevox
 from .model import check_public_url, require
 
 SCHEMA = "framatrix.preset/v1"
@@ -34,6 +34,7 @@ class Preset:
     character_id: str | None = None
     # The script and the work's details, only when the user chose to include them.
     content: dict | None = None
+    background: background_audio.Background = background_audio.Background()
 
 
 def identifier():
@@ -74,6 +75,7 @@ def check_preset(p):
         voicevox.check_id(p.voice.key)
     if p.character_id is not None:
         characters.identity(p.character_id)
+    background_audio.validate(p.background)
     check_content(p.template, p.content)
     if p.content and p.template == "manga":
         require(
@@ -136,6 +138,12 @@ def from_bytes(raw):
     require(obj["schema"] == SCHEMA and type(obj["presets"]) is list, "プリセットの形式が不正です。")
     result = []
     for item in obj["presets"]:
+        require(type(item) is dict)
+        if "background" in item:
+            fields = characters.keys(item["background"], ("path", "volume", "loop"))
+            item["background"] = background_audio.Background(**fields)
+        else:
+            item["background"] = background_audio.Background()
         characters.keys(item, tuple(Preset.__dataclass_fields__))
         item["voice"] = characters.voice_from_json(item["voice"])
         result.append(Preset(**item))

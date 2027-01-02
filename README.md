@@ -236,3 +236,9 @@ Windows では、最初に「ビデオ」を開きます。別のローカルド
 - [MLT 機能](https://mltframework.org/features/)
 - [whisper.cpp](https://github.com/ggml-org/whisper.cpp)
 - [VOICEVOX](https://voicevox.hiroshiba.jp/)
+
+### ナレーションのファイル名
+
+確定した WAV は「270102_1239_サンプル話者_遠くの灯台に.wav」のように、日時・話者・台本冒頭で命名します。重複時は _02 から連番を付けます。管理プロジェクトでは assets/audio に新規保存し、手動保存では名前を変更できます。試聴だけなら保存しません。機密情報は入力しないでください。
+
+![WAV 名の注意と試聴操作。模擬話者で撮影した Linux Qt 画面](docs/screenshots/voice-116.png)

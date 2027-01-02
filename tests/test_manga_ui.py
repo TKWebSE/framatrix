@@ -392,3 +392,26 @@ def test_manga_wrong_server_before_load_and_after_selection(manga, engine, outpu
     assert engine.calls[-1][1] == "/engine_manifest"
     assert not any(call[0] == "POST" for call in engine.calls)
     assert not list(output.iterdir())
+
+
+def test_manga_landscape_direction_and_crop_preview(window, manga, output, still, monkeypatch):
+    d = manga
+    assert d.direction.currentData() == "portrait"
+    d.cover.setChecked(True)
+    add_image(d, monkeypatch, still)
+    d.confirmed.setChecked(True)
+    assert d.slots[0].pixmap().height() > d.slots[0].pixmap().width()
+    d.direction.setCurrentIndex(1)
+    assert d.direction.currentData() == "landscape"
+    assert not d.confirmed.isChecked()
+    assert d.slots[0].pixmap().width() > d.slots[0].pixmap().height()
+    d.cover.setChecked(False)
+    d.silent.setChecked(True)
+    d.confirmed.setChecked(True)
+    assert d.grab().save(str(output / "manga-direction-ui.png"))
+    click(d, "generateManga", wait=False)
+    wait_until(lambda: window.manga_dialog is None or d.job is None)
+    assert window.manga_dialog is None, d.status.text()
+    settle(window)
+    assert (window.project.width, window.project.height, window.project.duration) == (1920, 1080, 1800)
+    assert storage.load(window.path) == window.project

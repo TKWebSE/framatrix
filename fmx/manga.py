@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import mkdtemp
 
-from . import credits, media, storage, voice_start, voicevox
+from . import auto_layout, credits, media, storage, voice_start, voicevox
 from .model import (
     Asset,
     Clip,
@@ -123,8 +123,8 @@ def _wrap(text, width):
     return best[0][1]
 
 
-def _captions(track, line, start, span):
-    rows = _wrap(" ".join(line.split()), 13)
+def _captions(track, line, start, span, *, landscape=False):
+    rows = _wrap(" ".join(line.split()), 26 if landscape else 13)
     groups = ["\n".join(rows[i : i + 2]) for i in range(0, len(rows), 2)]
     weight = sum(map(len, groups))
     elapsed = 0
@@ -136,8 +136,8 @@ def _captions(track, line, start, span):
                 text=part,
                 start=start + offset,
                 length=i + 1 + (span - len(groups)) * elapsed // weight - offset,
-                y=505,
-                size=61,
+                y=412 if landscape else 505,
+                size=50 if landscape else 61,
                 outline=3,
             )
         )
@@ -151,7 +151,17 @@ def _compose(draft, project, root, audio):
         Track("narration", "ナレーション"),
     )
     project.tracks = [titles, subtitles, pictures, voices, Track("bgm", "BGM")]
-    titles.clips.append(Clip(text="PR  /  広告", length=TOTAL, y=-794, x=-333, size=37, color="#ffdf84"))
+    landscape = project.width > project.height
+    titles.clips.append(
+        Clip(
+            text="PR  /  広告",
+            length=TOTAL,
+            y=-468 if landscape else -794,
+            x=-765 if landscape else -333,
+            size=32 if landscape else 37,
+            color="#ffdf84",
+        )
+    )
     frames = [(len(data) - 44) * FPS // (voicevox.RATE * 2) for data in audio] or [0] * 5
     lengths = scene_lengths(draft.lines, frames)
     image_count = len(project.assets)
@@ -161,23 +171,31 @@ def _compose(draft, project, root, audio):
         zoom = 1.065 if draft.cover else 0.96
         pan = (-22 if i % 2 else 22) if draft.cover else 0
         keys = [Key(0, -pan, 0, zoom, 1), Key(length - 1, pan, 0, zoom + 0.04, 1)]
+        if landscape and not draft.cover:
+            scale = auto_layout.fit_scale(
+                project.assets[i % image_count], (project.width, project.height), (1680, 590)
+            )
+            keys = [Key(0, 0, 0, scale * 0.95, 1), Key(length - 1, 0, 0, scale, 1)]
         if i % 2:
             keys[0].scale, keys[1].scale = keys[1].scale, keys[0].scale
         pictures.clips.append(
             Clip(asset=i % image_count, start=start, length=length, cover=draft.cover, keys=keys)
         )
-        headline = "詳しくは説明欄の\nURLから" if i == 4 else "\n".join(_wrap(draft.title, 12))
+        if landscape:
+            headline = "詳しくは説明欄のURLから" if i == 4 else "\n".join(_wrap(draft.title, 24))
+        else:
+            headline = "詳しくは説明欄の\nURLから" if i == 4 else "\n".join(_wrap(draft.title, 12))
         titles.clips.append(
             Clip(
                 text=headline,
                 start=start,
                 length=length,
-                size=69,
-                y=-596,
+                size=52 if landscape else 69,
+                y=-365 if landscape else -596,
                 color="#ffdf84" if i == 4 else "#ffffff",
             )
         )
-        _captions(subtitles, line, start, frames[i] or length)
+        _captions(subtitles, line, start, frames[i] or length, landscape=landscape)
         if audio:
             path = root / f"voice-{i + 1:02}.wav"
             credit = Credit(
@@ -193,8 +211,9 @@ def _compose(draft, project, root, audio):
     validate(project)
 
 
-def build(draft, folder, engine, report):
+def build(draft, folder, engine, report, *, direction=auto_layout.PORTRAIT):
     """Finish validation and synthesis before creating a unique private output folder."""
+    width, height = auto_layout.dimensions(direction)
     parent = storage.local(folder)
     require(parent.is_dir(), "ローカルの保存先フォルダを選んでください。")
     promotion = Promotion(draft.title, draft.genre, draft.work_url, draft.referral)
@@ -208,7 +227,7 @@ def build(draft, folder, engine, report):
     require(type(draft.speed) in (float, int) and 0.8 <= draft.speed <= 1.2, "話速は0.8〜1.2倍です。")
     images = _images(draft, engine)
     project = Project(
-        width=1080, height=1920, fps=FPS, assets=images, promotion=promotion, background="#101a30"
+        width=width, height=height, fps=FPS, assets=images, promotion=promotion, background="#101a30"
     )
     audio = []
     report(10)

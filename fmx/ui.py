@@ -42,6 +42,7 @@ from .portrait_panel import PortraitPanel
 from .preview import ProxyCache, source_identity
 from .scene_dialog import SceneDialog
 from .srt_dialog import SrtDialog
+from .story_dialog import StoryDialog
 from .style import STYLE
 from .timeline import Timeline, timecode
 from .voice_art import microphone
@@ -128,6 +129,7 @@ class MainWindow(QMainWindow):
         self.lane, self.index = -1, -1
         self.frame = 0
         self.manga_dialog = None
+        self.story_profiles = ()  # Session-only until explicitly saved as JSON.
         self.voice_service = Service()
         self.voice_dialog = None
         self.srt_dialog = None
@@ -652,18 +654,31 @@ class MainWindow(QMainWindow):
         dialog.finished.connect(self.manga_finished)
         dialog.open()
 
+    def story_generate(self):
+        dialog = self.manga_dialog = StoryDialog(self, Worker)
+        dialog.finished.connect(self.manga_finished)
+        dialog.open()
+
     def manga_finished(self, accepted):
         dialog, self.manga_dialog = self.manga_dialog, None
         dialog.deleteLater()
+        if not accepted and not self.close_after_dialog:
+            if dialog.template_switch == "story":
+                self.story_generate()
+                return
+            if dialog.template_switch == "manga":
+                self.auto_generate()
+                return
         if accepted:
             project, path = dialog.result_project
-            scene = dialog.edit_scene.currentIndex()
+            scene = dialog.edit_scene.currentIndex() if isinstance(dialog, MangaDialog) else None
             if self.close_after_dialog or not self.discard():
                 self.message(f"編集中の内容を保持しました。生成済みの作品はこちらです    {path}")
                 return
             try:
                 self.replace(project, path)
-                self.select_manga_caption(scene)
+                if scene is not None:
+                    self.select_manga_caption(scene)
                 self.message(f"生成しました。説明欄.txt とプロジェクトの保存先    {path.parent}")
             except (ValueError, OSError) as error:
                 self.warn(error)

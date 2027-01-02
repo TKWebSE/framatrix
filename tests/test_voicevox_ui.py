@@ -391,7 +391,7 @@ def test_untrusted_images_not_read_or_requested(editor, engine):
     assert dlg.generate.isEnabled()
 
 
-def test_unloaded_choice_fetches_only_on_selection(editor, engine):
+def test_all_choices_preloaded_without_extra_selection_requests(editor, engine):
     from uuid import UUID
 
     for n in (1, 2):
@@ -407,14 +407,16 @@ def test_unloaded_choice_fetches_only_on_selection(editor, engine):
     dlg = editor.voice_dialog
     dlg.script.setPlainText(SCRIPT)
     wait_until(lambda: dlg.job is None and dlg.styles.count() == 4)
-    assert len(engine.calls) == 4
-    assert dlg.choices[-1].icon is None
-    assert dlg.choices[-1].uuid == str(UUID(int=2))
-    dlg.styles.setCurrentIndex(3)
-    wait_until(lambda: dlg.job is None)
     assert len(engine.calls) == 5
-    assert engine.calls[-1][2]["speaker_uuid"] == [str(UUID(int=2))]
+    assert dlg.choices[-1].uuid == str(UUID(int=2))
     assert dlg.choices[-1].icon is not None and dlg.choices[-1].portrait is not None
+    assert {call[2]["speaker_uuid"][0] for call in engine.calls if call[1] == "/speaker_info"} == {
+        TEST_UUID,
+        str(UUID(int=1)),
+        str(UUID(int=2)),
+    }
+    dlg.styles.setCurrentIndex(3)
+    assert dlg.job is None and len(engine.calls) == 5
     assert dlg.generate.isEnabled()
     dlg.styles.setCurrentIndex(0)
     dlg.styles.setCurrentIndex(3)
@@ -545,3 +547,36 @@ def test_substitute_keeps_validation_warning_local_to_the_affected_style(editor,
     d.styles.setCurrentIndex(1)
     assert not d.choices[1].issue and "ハッシュ" not in d.status.text()
     assert d.generate.isEnabled() and all(call[0] == "GET" for call in engine.calls)
+
+
+def test_all_speaker_styles_have_images_when_dialog_opens(editor, engine):
+    for i, speaker_uuid in enumerate(
+        ("51a95de5-0334-4c4a-97b8-b7515abb723d", "51a95de5-0334-4c4a-97b8-b7515abb723e")
+    ):
+        keys = [100 + i * 2, 101 + i * 2]
+        engine.speakers.append(
+            {
+                "name": f"Speaker {i + 2}",
+                "speaker_uuid": speaker_uuid,
+                "styles": [
+                    {"name": "Normal", "id": keys[0], "type": "talk"},
+                    {"name": "Happy", "id": keys[1], "type": "talk"},
+                ],
+            }
+        )
+        engine.extra_art[speaker_uuid] = {
+            "portrait": dummy_png((50, 60, 70)),
+            "style_infos": [
+                {"id": keys[0], "icon": dummy_png((100, 20, 30))},
+                {"id": keys[1], "icon": dummy_png((10, 200, 30))},
+            ],
+        }
+    click(editor, "voicevox")
+    d = editor.voice_dialog
+    wait_until(lambda: d.job is None and d.styles.count() == 6, timeout=10)
+    assert all(c.icon and c.portrait and c.prefetched for c in d.choices)
+    calls_before = list(engine.calls)
+    d.styles.setCurrentIndex(5)
+    assert d.choices[5].key == 103
+    assert d.choices[5].icon.pixelColor(0, 0).getRgb()[:3] == (10, 200, 30)
+    assert d.job is None and engine.calls == calls_before

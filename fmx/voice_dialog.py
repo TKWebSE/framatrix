@@ -311,7 +311,7 @@ class VoiceDialog(QDialog):
 
         def catalog(stop, report):
             self.service.prepare(self.engine)
-            return voice_art.catalog(self.engine, report, max_groups=2)
+            return voice_art.catalog(self.engine, report)
 
         self.run("話者を取得", catalog)
         if self.service.approved:

@@ -780,3 +780,38 @@ def test_character_from_shared_settings(window, manga, output, still, monkeypatc
     overlays = [t for t in window.project.tracks if t.kind == "overlay"]
     assert [t.name for t in overlays] == ["キャラ: 案内役"] and overlays[0].clips[0].length == 1800
     assert len(clips(window.project, "video")) == 5
+
+
+def test_preset_register_and_open(window, manga, still, monkeypatch, tmp_path):
+    """#144: save the current settings under a name, then restore them as new defaults."""
+    from PySide6.QtWidgets import QInputDialog
+
+    from fmx import presets
+    from fmx.preset_dialog import PresetDialog
+
+    d = manga
+    path = tmp_path / "presets.json"
+    names = iter(["縦・無音", "縦・無音 2"])
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: (next(names), True))
+    d.silent.setChecked(True)
+    d.cover.setChecked(True)
+    d.direction.setCurrentIndex(1)
+    dialog = PresetDialog(d, "manga", d.capture_preset, d.apply_preset, lambda _: True, path)
+    dialog.include.setChecked(False)
+    dialog.add()
+    (saved,) = presets.load(path)
+    assert (saved.name, saved.direction, saved.silent, saved.cover) == ("縦・無音", "landscape", True, True)
+    assert saved.content is None  # The script is only kept when asked for.
+    dialog.duplicate()
+    assert [p.name for p in presets.load(path)] == ["縦・無音", "縦・無音 2"]
+    dialog.reject()
+    dialog.deleteLater()
+
+    d.silent.setChecked(False)
+    d.cover.setChecked(False)
+    d.direction.setCurrentIndex(0)
+    before = d.draft().lines
+    note = d.apply_preset(saved)
+    assert "縦・無音" in note
+    assert d.silent.isChecked() and d.cover.isChecked() and d.direction.currentData() == "landscape"
+    assert d.draft().lines == before

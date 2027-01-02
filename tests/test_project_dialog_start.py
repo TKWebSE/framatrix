@@ -32,9 +32,13 @@ def choose(monkeypatch, results):
         # Exercise Qt's real directory initialization (without a native popup).
         picker = QFileDialog(parent, title, initial, pattern)
         picker.setOption(QFileDialog.Option.DontUseNativeDialog)
-        assert Path(picker.directory().absolutePath()) == Path(initial)
+        initial_path = Path(initial)
+        folder = initial_path.parent if initial_path.suffix == ".fmx" else initial_path
+        assert Path(picker.directory().absolutePath()) == folder
         assert options & QFileDialog.Option.DontResolveSymlinks
-        seen.append((title, Path(initial)))
+        if initial_path.suffix == ".fmx":
+            assert [Path(name) for name in picker.selectedFiles()] == [initial_path]
+        seen.append((title, folder))
         picker.deleteLater()
         return str(next(answers)), ""
 

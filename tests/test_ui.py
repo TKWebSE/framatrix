@@ -69,6 +69,9 @@ def dialogs(monkeypatch):
 @pytest.fixture
 def window(app, dialogs, tmp_path):
     w = MainWindow()
+    # Existing tests stub the choice, not the new rendered three-button dialog.
+    # Dedicated save-close tests restore MainWindow.ask_unsaved and exercise real buttons.
+    w.ask_unsaved = lambda: "discard" if w.ask("未保存の変更を破棄しますか？") else "cancel"
     w.test_project_parent = tmp_path
     w.resize(1440, 960)
     w.show()

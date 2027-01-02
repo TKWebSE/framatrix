@@ -16,6 +16,7 @@ def editor(app, monkeypatch):
     monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Yes)
     monkeypatch.setattr(QMessageBox, "warning", lambda *_: QMessageBox.StandardButton.Ok)
     w = MainWindow()
+    w.ask_unsaved = lambda: "discard"
     p = Project(width=160, height=90)
     p.tracks[0].clips.append(Clip(text="検証", length=8))
     w.replace(p)

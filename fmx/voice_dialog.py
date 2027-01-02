@@ -298,10 +298,19 @@ class VoiceDialog(QDialog):
         index = self.styles.currentIndex()
         if 0 <= index < len(self.choices):
             issue = self.choices[index].issue
+            try:
+                managed = self.editor.managed() is not None
+            except (ValueError, OSError) as error:
+                self.status.setText(str(error) + " 試聴のみできます。")
+                return
             self.status.setText(
                 f"{issue}。音声は選べます。「話者を再取得」で再試行できます。"
                 if issue
-                else "台本を入力し、生成ボタンから新しい WAV の保存先を指定してください。"
+                else (
+                    "確定した WAV はプロジェクト内の assets/audio に保存されます。"
+                    if managed
+                    else "台本を入力し、生成ボタンから新しい WAV の保存先を指定してください。"
+                )
             )
 
     def selection_changed(self):
@@ -390,17 +399,31 @@ class VoiceDialog(QDialog):
     def create(self):
         if self.preview is not None:
             return
-        filename, _ = QFileDialog.getSaveFileName(
-            self,
-            "ナレーションを新しい WAV に保存",
-            "",
-            "WAV (*.wav)",
-            options=QFileDialog.Option.DontConfirmOverwrite | QFileDialog.Option.DontResolveSymlinks,
-        )
-        if not filename:
+        guard = None
+        try:
+            area = self.editor.managed()
+            if area is not None:
+                path, owner = area.new_file("audio", ".wav", "narration")
+                filename = str(path)
+
+                def guard():
+                    area.guard(path, owner)
+            else:
+                filename, _ = QFileDialog.getSaveFileName(
+                    self,
+                    "ナレーションを新しい WAV に保存",
+                    "",
+                    "WAV (*.wav)",
+                    options=QFileDialog.Option.DontConfirmOverwrite
+                    | QFileDialog.Option.DontResolveSymlinks,
+                )
+                if not filename:
+                    return
+                if not Path(filename).suffix:
+                    filename += ".wav"
+        except (OSError, ValueError) as error:
+            self.status.setText(str(error))
             return
-        if not Path(filename).suffix:
-            filename += ".wav"
         self.engine = voicevox.Engine()
         args = (
             self.engine,
@@ -415,7 +438,7 @@ class VoiceDialog(QDialog):
 
         def generate(stop, report):
             voice_start.verify(self.engine)
-            return voicevox.generate(*args)
+            return voicevox.generate(*args, guard=guard)
 
         self.run("音声を生成", generate)
 

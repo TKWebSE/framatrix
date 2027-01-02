@@ -355,7 +355,9 @@ def _project_lock(path, before):
 
 
 @contextmanager
-def output(project, path, extension, overwrite):
+def output(project, path, extension, overwrite, *, guard=None):
+    if guard is not None:
+        guard()
     path = _destination(project, path, extension)
     sweep(project, path)
     before = None
@@ -381,6 +383,8 @@ def output(project, path, extension, overwrite):
             if extension == ".mp4":
                 _record_temporary(partial, external=True)
         _destination(project, path, extension)
+        if guard is not None:
+            guard()
         if before is not None and extension == ".fmx":
             with _project_lock(path, before):
                 unchanged(before, local(path).stat())
@@ -390,9 +394,13 @@ def output(project, path, extension, overwrite):
                         "保存先の内容が変更されました。別名で保存してください",
                     )
                 unchanged(before, local(path).stat())
+                if guard is not None:
+                    guard()
                 os.replace(partial, path)
         elif before is not None:
             unchanged(before, path.stat())
+            if guard is not None:
+                guard()
             os.replace(partial, path)
         elif os.name == "nt":
             os.rename(partial, path)  # Windows fails if destination exists.
@@ -520,15 +528,17 @@ def project_bytes(project):
     return data
 
 
-def save(project, path, overwrite=False):
+def save(project, path, overwrite=False, *, guard=None):
     data = project_bytes(project)
-    with output(project, path, ".fmx", overwrite) as partial:
+    with output(project, path, ".fmx", overwrite, guard=guard) as partial:
         with scratch_writer(partial) as f:
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
     # A rename can change the file ID on FAT. Adopt the published revision
     # only if it still contains the bytes this editor wrote.
+    if guard is not None:
+        guard()
     published, revision = _project_snapshot(path)
     require(published == data, "保存直後に内容が変更されました。別名で保存してください")
     return revision

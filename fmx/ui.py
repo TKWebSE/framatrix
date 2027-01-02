@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import clip_actions, credits, demo, media, render, storage
+from . import clip_actions, credits, demo, media, project_folder, render, storage
 from .controls import Inspector, Screen, button, combo, label, row, spin
 from .export_path import mp4_destination, suggest_mp4
 from .manga_dialog import MangaDialog
@@ -51,6 +51,7 @@ from .voicevox import Engine, VoiceError
 
 FILTER = "メディア (" + " ".join("*" + x for x in sorted(storage.MEDIA)) + ")"
 PROJECT = "FRAMATRIX (*.fmx)"
+MANAGEMENT_UNSET = object()
 SIZES = [
     (1920, 1080),
     (1280, 720),
@@ -122,6 +123,7 @@ class MainWindow(QMainWindow):
         self.copied_clips = None
         self.history = History(Project())
         self.saved, self.path = self.project, None
+        self.managed_area = None
         self.file_revision = None
         self.lane, self.index = -1, -1
         self.frame = 0
@@ -494,16 +496,26 @@ class MainWindow(QMainWindow):
         name = self.path.name if self.path else "新規プロジェクト"
         self.setWindowTitle(("● " if self.project != self.saved else "") + name + "   —   FRAMATRIX")
 
-    def replace(self, p, path=None, revision=None):
+    def managed(self):
+        """Validate the identity pinned when this edit was opened or created."""
+        if self.managed_area is not None:
+            self.managed_area.check()
+        return self.managed_area
+
+    def replace(self, p, path=None, revision=None, *, managed_area=MANAGEMENT_UNSET):
+        area = project_folder.for_project(path) if managed_area is MANAGEMENT_UNSET else managed_area
         if path is not None and revision is None:
             saved, revision = storage.load_with_revision(path)
             require(saved == p, "生成後にプロジェクトが変更されました。開き直してください。")
+        if area is not None:
+            area.check()
         self.preview_cache.clear()
         # A paused frame may still be drawing: forget the pictures, keep its decoders to it.
         self.still_renderer.frames.clear()
         self.history = History(p)
         self.copied_clips = None
         self.path, self.saved = path, p
+        self.managed_area = area
         self.file_revision = revision
         self.found.clear()
         self.lane, self.index = -1, -1
@@ -531,7 +543,14 @@ class MainWindow(QMainWindow):
             return
         dialog = ModeDialog(self)
         if dialog.exec():
-            self.replace(dialog.project)
+            try:
+                path, revision, area = project_folder.create(
+                    dialog.parent_folder.text(), dialog.name.text(), dialog.project, with_area=True
+                )
+                self.replace(dialog.project, path, revision, managed_area=area)
+                self.message(f"新しいプロジェクトフォルダを作成しました   {path.parent}")
+            except (ValueError, OSError) as error:
+                self.warn(error)
         dialog.deleteLater()
 
     def open(self):
@@ -540,16 +559,18 @@ class MainWindow(QMainWindow):
         path, _ = QFileDialog.getOpenFileName(self, "プロジェクトを開く", "", PROJECT)
         if path:
             try:
+                area = project_folder.for_project(Path(path))
                 project, revision = storage.load_with_revision(path)
-                self.replace(project, Path(path), revision)
+                self.replace(project, Path(path), revision, managed_area=area)
             except (ValueError, OSError) as e:
                 self.warn(e)
 
-    def destination(self, title, pattern, ext):
+    def destination(self, title, pattern, ext, *, exclusive=False):
         initial = ""
         options = QFileDialog.Option.DontConfirmOverwrite
         if ext == ".mp4":
-            initial = suggest_mp4()
+            area = self.managed()
+            initial = suggest_mp4(area.directory("exports") if area else None)
             options |= QFileDialog.Option.DontResolveSymlinks
         name, _ = QFileDialog.getSaveFileName(self, title, initial, pattern, options=options)
         if not name:
@@ -561,6 +582,9 @@ class MainWindow(QMainWindow):
         require(path.suffix.lower() == ext, ext + " を指定してください")
         exists = False
         if path.exists():
+            require(
+                not exclusive, "救出保存では既存ファイルを上書きできません。新しい名前を指定してください。"
+            )
             exists = storage.project_revision(path) if ext == ".fmx" else path.stat()
         if exists and not self.ask(f"既存ファイルを置き換えますか？\n{path}"):
             return None
@@ -568,18 +592,55 @@ class MainWindow(QMainWindow):
 
     def save(self, as_new=False):
         try:
+            area = self.managed_area
+            recovery = False
+            if area is not None:
+                try:
+                    area.check()
+                except ValueError:
+                    if not as_new:
+                        raise
+                    recovery = True
             result = (
                 (self.path, self.file_revision)
                 if self.path and not as_new
-                else self.destination("プロジェクトを保存", PROJECT, ".fmx")
+                else (
+                    self.destination(
+                        "管理元への保存不可：新規ファイルへ救出保存", PROJECT, ".fmx", exclusive=True
+                    )
+                    if recovery
+                    else self.destination("プロジェクトを保存", PROJECT, ".fmx")
+                )
             )
             if result:
                 path, overwrite = result
-                revision = storage.save(self.project, path, overwrite=overwrite)
+                same = self.path is not None and Path(path) == Path(self.path)
+
+                if recovery:
+                    require(not same and not overwrite, "救出保存では別の新規ファイルを指定してください。")
+                    guard = project_folder.recovery_guard(area, path)
+                else:
+
+                    def guard():
+                        if area is not None:
+                            area.check()
+                        if not same:
+                            project_folder.standalone_target(path)
+
+                # Save As is an explicit standalone edit, not a migration or an
+                # invitation to adopt a marker from a different project.
+                guard()
+                revision = storage.save(self.project, path, overwrite=overwrite, guard=guard)
                 self.path, self.saved = path, self.project
+                self.managed_area = area if same else None
                 self.file_revision = revision
                 self.update_title()
-                self.message(f"保存しました   {path}")
+                if recovery:
+                    self.message(
+                        "別の場所に編集内容を救出保存しました。移動した素材は再リンクしてください。"
+                    )
+                else:
+                    self.message(f"保存しました   {path}")
         except (ValueError, OSError) as e:
             self.warn(e)
 
@@ -698,13 +759,34 @@ class MainWindow(QMainWindow):
             self.import_paths(paths)
 
     def import_paths(self, paths):
+        try:
+            area = self.managed()
+        except (ValueError, OSError) as error:
+            self.warn(error)
+            return
+        copy = area is not None and self.ask(
+            "素材をプロジェクトの assets フォルダにコピーしますか？\n"
+            "はい：コピーして使用（元ファイルはそのまま）\n"
+            "いいえ：従来通り元の場所を参照"
+        )
+        project = self.project
+
         def inspect(stop, report):
+            if area is not None:
+                area.check()
             assets = []
             for i, path in enumerate(paths):
                 if stop.is_set():
                     raise render.Cancelled()
                 assets.append(media.probe(path))
                 report((i + 1) * 100 // len(paths))
+            if copy:
+                for i, asset in enumerate(assets):
+                    if stop.is_set():
+                        raise render.Cancelled()
+                    assets[i] = project_folder.copy_asset(area, project, asset, stop)
+            if area is not None:
+                area.check()
             return assets
 
         self.launch("取り込み", inspect)
@@ -1297,7 +1379,10 @@ class MainWindow(QMainWindow):
         if not self.project.duration:
             return self.message("クリップを追加してください")
         try:
+            area = self.managed()
             result = self.destination("MP4 の書き出し", "動画 (*.mp4)", ".mp4")
+            if area is not None:
+                area.check()
         except (OSError, ValueError) as e:
             return self.warn(e)
         if result:
@@ -1312,7 +1397,14 @@ class MainWindow(QMainWindow):
                 lambda stop, report: (
                     path,
                     render.render(
-                        p, path, overwrite=overwrite, cancel=stop, progress=report, crf=crf, bitrate=rate
+                        p,
+                        path,
+                        overwrite=overwrite,
+                        cancel=stop,
+                        progress=report,
+                        crf=crf,
+                        bitrate=rate,
+                        guard=area.check if area is not None else None,
                     ),
                 ),
             )

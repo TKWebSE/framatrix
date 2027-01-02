@@ -898,7 +898,9 @@ def _verify(path, p, w, h, count=None):
     )
 
 
-def render(project, path, *, overwrite=False, cancel=None, progress=None, crf=20, bitrate=0, width=None):
+def render(
+    project, path, *, overwrite=False, cancel=None, progress=None, crf=20, bitrate=0, width=None, guard=None
+):
     """Return the mixed audio peak (dBFS) on successful, verified completion."""
     p = deepcopy(project)
     validate(p)
@@ -908,7 +910,7 @@ def render(project, path, *, overwrite=False, cancel=None, progress=None, crf=20
         number(bitrate, 100, 100000, True, "ビットレート", " kbps")
     w, h = dimensions(p, width)
     _check(cancel)
-    with storage.output(project, path, ".mp4", overwrite) as partial:
+    with storage.output(project, path, ".mp4", overwrite, guard=guard) as partial:
         _refresh(p, cancel, scratch=partial.parent)
         encoders = media.run("ffmpeg", ["-encoders"])
         require(

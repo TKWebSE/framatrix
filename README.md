@@ -8,6 +8,10 @@ Windows PCで動画を編集し、素材・音声・字幕を組み合わせて�
 
 [自動生成モードで漫画紹介の下書きを作る](docs/MANGA.md)
 
+「新規」で Windows の標準「ビデオ」フォルダを最初に表示し、作品名の新規プロジェクトフォルダを作れます。確定した VOICEVOX ナレーションを assets/audio に自動保存し、取り込む素材のコピーも選べます。[プロジェクトフォルダの使い方](docs/PROJECT_FOLDER.md)
+
+![合成の一時 Videos フォルダを初期値に表示した実際の Linux Qt 新規作成画面](docs/screenshots/managed-project-folder.png)
+
 [VOICEVOX ナレーションの使い方と利用条件](docs/VOICEVOX.md) ・ [立ち絵の口パク・まばたき・動き](docs/PORTRAIT.md) ・ [AI 映像素材の作り方と制限](docs/COMFYUI.md) ・ [素材のクレジット管理と概要欄へのコピー](docs/CREDITS.md)
 
 左のマイクはナレーションの入口です。画像の利用条件を自分で確認した場合だけ、「利用条件」からその話者の画像をボタンに表示できます。

@@ -113,8 +113,8 @@ class Suggestions:
 suggestions = Suggestions()
 
 
-def suggest_mp4():
-    return suggestions.next(initial_folder())
+def suggest_mp4(folder=None):
+    return suggestions.next(initial_folder() if folder is None else folder)
 
 
 def mp4_destination(name):

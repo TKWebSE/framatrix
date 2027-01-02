@@ -140,3 +140,26 @@ def test_editor_close_after_worker_finished_before_signal_delivery(editor, monke
     assert not editor.isEnabled()
     wait_until(lambda: not editor.isVisible(), timeout=5)
     assert service.job is None
+
+
+@pytest.mark.parametrize("closing", [False, True])
+def test_cancel_after_fingerprint_never_prompts_or_registers(editor, engine, monkeypatch, closing):
+    click(editor, "voicevox")
+    dialog = editor.voice_dialog
+    wait_until(lambda: dialog.job is None)
+    ask, save = Mock(return_value=False), Mock()
+    monkeypatch.setattr(editor, "ask", ask)
+    monkeypatch.setattr(vs, "save_setting", save)
+    dialog.engine = vv.Engine()
+    dialog.run("実行ファイルを確認", lambda *_: ("synthetic", "pin"))
+    assert dialog.job.wait(5000)  # The result is queued, but has not reached the dialog.
+    if closing:
+        editor.close()
+        wait_until(lambda: not editor.isVisible(), timeout=5)
+    else:
+        dialog.reject()
+        wait_until(lambda: dialog.job is None)
+        assert dialog.isVisible() and "中止" in dialog.status.text()
+    ask.assert_not_called()
+    save.assert_not_called()
+    assert editor.voice_service.approved is None

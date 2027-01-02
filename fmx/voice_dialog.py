@@ -364,7 +364,11 @@ class VoiceDialog(QDialog):
                 message += " 起動後に「話者を再取得」を押してください。入手先は「利用条件」にあります。"
             self.status.setText(message)
         elif job.kind == "実行ファイルを確認":
-            self.approve(job.result)
+            # GUI cancellation can arrive after hashing finished but before result delivery.
+            if self.engine.stopped.is_set() or self.editor.close_after_dialog:
+                self.status.setText("登録を中止しました。")
+            else:
+                self.approve(job.result)
         elif job.kind == "話者を取得":
             self.choices = job.result
             self.attempted.update(c.key for c in self.choices if c.prefetched)

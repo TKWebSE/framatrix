@@ -20,8 +20,10 @@ from PySide6.QtWidgets import (
 from . import voice_art, voice_start, voicevox
 from .controls import button, combo, label, row
 from .model import Credit
+from .voice_preview import AudioPreview
 
 TERMS = "https://voicevox.hiroshiba.jp/term/"
+PREVIEW = "試聴音声を生成"
 CONFIRM = (
     "生成した音声は「利用条件が未確認」で登録します。話者ごとの規約を確認したら、\n"
     "素材一覧で音声を選び「クレジット」の確認欄にチェックを入れてください。"
@@ -45,6 +47,8 @@ class VoiceDialog(QDialog):
         super().__init__(editor)
         self.editor, self.worker = editor, worker
         self.job = None
+        self.preview = None
+        self.close_after_preview = False
         self.setWindowTitle("VOICEVOX  •  ナレーション")
         self.resize(760, 620)
         layout = QVBoxLayout(self)
@@ -127,7 +131,13 @@ class VoiceDialog(QDialog):
         self.status = label("公式版を確認中…", "voiceStatus")
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
-        layout.addWidget(row(label("台本", "panelTitle"), None, self.count))
+        self.play_voice = button(
+            "▷ 試聴再生", "playVoice", self.play_preview, "選んだ話者で台本を試聴（保存・配置なし）"
+        )
+        self.stop_voice = button("■ 停止", "stopVoice", self.stop_preview, "試聴の生成・再生を停止")
+        layout.addWidget(
+            row(label("台本", "panelTitle"), None, self.count, self.play_voice, self.stop_voice)
+        )
         layout.addWidget(self.script, 1)
         caution = label(
             "生成時の台本はエンジンのログに残る場合があります。公開前に話者の規約を確認してください。",
@@ -148,11 +158,13 @@ class VoiceDialog(QDialog):
         self.setTabOrder(self.styles, self.load)
         self.setTabOrder(self.load, self.settings)
         self.setTabOrder(self.settings, self.script)
-        self.setTabOrder(self.script, self.rules)
+        self.setTabOrder(self.script, self.play_voice)
+        self.setTabOrder(self.play_voice, self.stop_voice)
+        self.setTabOrder(self.stop_voice, self.rules)
         self.setTabOrder(self.rules, self.cancel)
         self.setTabOrder(self.cancel, self.generate)
         self.styles.currentIndexChanged.connect(self.selection_changed)
-        self.script.textChanged.connect(self.update_controls)
+        self.script.textChanged.connect(self.script_changed)
         self.update_controls()
 
     def open(self):
@@ -237,7 +249,7 @@ class VoiceDialog(QDialog):
 
     def update_controls(self):
         idle = self.job is None
-        self.load.setEnabled(idle and not self.service.job)
+        self.load.setEnabled(idle and self.preview is None and not self.service.job)
         self.settings.setEnabled(self.load.isEnabled())
         self.settings.setText("自動準備を解除" if self.service.approved else "自動準備を設定")
         self.script.setReadOnly(not idle and self.job.kind == "音声を生成")
@@ -260,8 +272,14 @@ class VoiceDialog(QDialog):
             self.speaker_style.setText(choice.style if choice else "画像無しでも選択できます")
         self.credit.setText(f"VOICEVOX:{data[0]}" if data else "")
         self.copy.setEnabled(bool(data))
-        self.rules.setEnabled(idle)
-        self.generate.setEnabled(idle and bool(data) and voicevox.valid_script(text))
+        self.rules.setEnabled(idle and self.preview is None)
+        can_generate = idle and self.preview is None and bool(data) and voicevox.valid_script(text)
+        self.generate.setEnabled(can_generate)
+        self.play_voice.setEnabled(can_generate)
+        self.stop_voice.setEnabled(
+            self.preview is not None
+            or (not idle and self.job.kind == PREVIEW and not self.engine.stopped.is_set())
+        )
 
     def run(self, kind, action):
         self.job = self.worker(kind, action)
@@ -287,6 +305,7 @@ class VoiceDialog(QDialog):
             )
 
     def selection_changed(self):
+        self.stop_preview()
         self.update_controls()
         index = self.styles.currentIndex()
         if self.job is not None or not 0 <= index < len(self.choices):
@@ -317,7 +336,60 @@ class VoiceDialog(QDialog):
         if self.service.approved:
             self.status.setText("公式エンジンを準備して話者を取得中…")
 
+    def script_changed(self):
+        self.stop_preview()
+        self.update_controls()
+
+    def play_preview(self):
+        data = self.styles.currentData()
+        text = self.script.toPlainText()
+        if self.job is not None or self.preview is not None or not data or not voicevox.valid_script(text):
+            return
+        self.engine = engine = voicevox.Engine()
+        style_id = data[1]
+
+        def synthesize(stop, report):
+            voice_start.verify(engine)
+            return engine.synthesize(text, style_id)
+
+        self.run(PREVIEW, synthesize)
+
+    def stop_preview(self):
+        if self.job is not None and self.job.kind == PREVIEW:
+            self.engine.cancel()
+            self.status.setText("試聴音声の生成を停止中…")
+            self.update_controls()
+        if self.preview is not None:
+            self.finish_preview(self.preview, "試聴を停止しました。")
+
+    def finish_preview(self, preview, message):
+        if self.preview is not preview:
+            return  # A previously stopped player's queued signals do not own the dialog.
+        self.preview = None
+        preview.stop()
+        self.status.setText(message)
+        self.update_controls()
+
+    def start_preview(self, wav):
+        try:
+            voicevox.duration(wav)
+            preview = AudioPreview(self)
+            self.preview = preview
+            preview.finished.connect(lambda message, current=preview: self.finish_preview(current, message))
+            self.status.setText("試聴中…")
+            self.update_controls()
+            preview.play(wav)
+        except Exception:
+            if self.preview is not None:
+                self.finish_preview(
+                    self.preview, "試聴を再生できませんでした。音声出力先を確認してください。"
+                )
+            else:
+                self.status.setText("試聴を再生できませんでした。音声出力先を確認してください。")
+
     def create(self):
+        if self.preview is not None:
+            return
         filename, _ = QFileDialog.getSaveFileName(
             self,
             "ナレーションを新しい WAV に保存",
@@ -352,6 +424,20 @@ class VoiceDialog(QDialog):
         job.wait()
         job.deleteLater()
         self.update_controls()
+        if job.kind == PREVIEW:
+            if self.engine.stopped.is_set() or self.editor.close_after_dialog or self.close_after_preview:
+                self.status.setText("試聴を停止しました。")
+                if self.close_after_preview or self.editor.close_after_dialog:
+                    super().reject()
+            elif job.error:
+                self.status.setText(
+                    str(job.error)
+                    if isinstance(job.error, voicevox.VoiceError)
+                    else "試聴音声の生成に失敗しました。VOICEVOX を確認してください。"
+                )
+            else:
+                self.start_preview(job.result)
+            return
         if job.error:
             if not self.choices:
                 self.styles.setPlaceholderText("未取得 ・ 話者を再取得してください")
@@ -394,6 +480,11 @@ class VoiceDialog(QDialog):
             self.accept()
 
     def reject(self):
+        if self.job is not None and self.job.kind == PREVIEW:
+            self.close_after_preview = True
+            self.stop_preview()
+            return
+        self.stop_preview()
         if self.job:
             self.status.setText("中止しています…")
             self.engine.cancel()

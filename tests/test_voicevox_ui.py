@@ -16,7 +16,7 @@ from threading import Event, Thread
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
@@ -504,6 +504,8 @@ def test_script_takes_spare_space_and_terms_are_optional(editor, engine):
     d.script.setPlainText(SCRIPT)
     d.script.setFocus()
     QTest.keyClick(d.script, Qt.Key.Key_Tab)
+    assert d.play_voice.hasFocus()
+    QTest.keyClick(d.play_voice, Qt.Key.Key_Tab)
     assert d.rules.hasFocus()
     click(d, "voiceTerms", wait=False)
     assert d.credit.isVisible() and d.credit.text() == "VOICEVOX:テスト話者"
@@ -580,3 +582,133 @@ def test_all_speaker_styles_have_images_when_dialog_opens(editor, engine):
     assert d.choices[5].key == 103
     assert d.choices[5].icon.pixelColor(0, 0).getRgb()[:3] == (10, 200, 30)
     assert d.job is None and engine.calls == calls_before
+
+
+@pytest.fixture
+def audition(monkeypatch):
+    class FakeAudio(QObject):
+        finished = Signal(str)
+
+        def __init__(self, parent):
+            super().__init__(parent)
+            self.wav = None
+            self.stopped = False
+            instances.append(self)
+
+        def play(self, wav):
+            self.wav = wav
+
+        def stop(self):
+            self.stopped = True
+            self.wav = None
+
+    instances = []
+    monkeypatch.setattr("fmx.voice_dialog.AudioPreview", FakeAudio)
+    return instances
+
+
+def test_audition_reuses_local_verified_synthesis_without_saving(editor, engine, audition):
+    d = prepare(editor, engine)
+    before = deepcopy(editor.project)
+    assert d.play_voice.isEnabled() and not d.stop_voice.isEnabled()
+    assert all(call[0] == "GET" for call in engine.calls)
+    click(d, "playVoice", wait=False)
+    wait_until(lambda: d.preview is not None and d.job is None)
+    assert len(audition) == 1 and audition[0].wav == engine.wav
+    assert not d.play_voice.isEnabled() and d.stop_voice.isEnabled() and not d.generate.isEnabled()
+    assert editor.project == before
+    assert [(call[0], call[1]) for call in engine.calls[-3:]] == [
+        ("GET", "/engine_manifest"),
+        ("POST", "/audio_query"),
+        ("POST", "/synthesis"),
+    ]
+    assert engine.calls[-2][2]["text"] == [SCRIPT]
+    assert engine.calls[-2][2]["speaker"] == engine.calls[-1][2]["speaker"] == ["42"]
+    d.play_preview()  # Reject reentrant/programmatic double-click.
+    assert len(audition) == 1
+    click(d, "stopVoice", wait=False)
+    assert audition[0].stopped and audition[0].wav is None
+    assert d.preview is None and d.play_voice.isEnabled() and d.generate.isEnabled()
+    click(d, "playVoice", wait=False)
+    wait_until(lambda: d.preview is not None and len(audition) == 2)
+    audition[0].finished.emit("old signal")
+    assert d.preview is audition[1] and not audition[1].stopped
+    audition[1].finished.emit("試聴が完了しました。")
+    assert d.preview is None and audition[1].stopped and d.play_voice.isEnabled()
+    assert editor.project == before
+    assert d.script.toPlainText() == SCRIPT
+
+
+@pytest.mark.parametrize("action", ["stop", "edit", "close", "exit"])
+def test_audition_cancel_before_wav_discards_late_response(editor, engine, audition, action):
+    d = prepare(editor, engine)
+    before = deepcopy(editor.project)
+    engine.release.clear()
+    click(d, "playVoice", wait=False)
+    wait_until(engine.entered.is_set)
+    assert d.stop_voice.isEnabled() and not d.generate.isEnabled()
+    assert not d.play_voice.isEnabled()
+    if action == "stop":
+        click(d, "stopVoice", wait=False)
+    elif action == "edit":
+        d.script.setPlainText(SCRIPT + " changed")
+    elif action == "close":
+        d.reject()
+    else:
+        editor.close()
+    engine.release.set()
+    if action in ("close", "exit"):
+        wait_until(lambda: editor.voice_dialog is None)
+    else:
+        wait_until(lambda: d.job is None)
+        assert d.preview is None and not d.stop_voice.isEnabled()
+        assert d.play_voice.isEnabled() and d.generate.isEnabled()
+    assert not audition and editor.project == before
+
+
+@pytest.mark.parametrize("action", ["edit", "style", "close"])
+def test_audition_while_playing_stops_on_input_change_or_close(editor, engine, audition, action):
+    d = prepare(editor, engine)
+    click(d, "playVoice", wait=False)
+    wait_until(lambda: d.preview is not None)
+    if action == "edit":
+        d.script.setPlainText("new text")
+    elif action == "style":
+        d.styles.setCurrentIndex(0)
+    else:
+        d.reject()
+    assert audition[0].stopped and audition[0].wav is None
+    if action != "close":
+        assert d.preview is None and d.play_voice.isEnabled() and d.generate.isEnabled()
+    else:
+        assert editor.voice_dialog is None
+
+
+def test_audition_bad_manifest_and_wav_errors_keep_dialog_usable(editor, engine, audition):
+    d = prepare(editor, engine)
+    engine.manifest["uuid"] = "changed"
+    click(d, "playVoice", wait=False)
+    wait_until(lambda: d.job is None)
+    assert not audition and all(call[0] == "GET" for call in engine.calls)
+    assert d.play_voice.isEnabled()
+    engine.manifest = MANIFEST.copy()
+    engine.wav = b"bad data"
+    click(d, "playVoice", wait=False)
+    wait_until(lambda: d.job is None)
+    assert not audition and d.preview is None and d.play_voice.isEnabled()
+    engine.wav = signal_wav()
+    click(d, "playVoice", wait=False)
+    wait_until(lambda: d.preview is not None)
+    audition[0].finished.emit("audio device unavailable")
+    assert d.status.text() == "audio device unavailable"
+    assert audition[0].stopped and d.preview is None and d.play_voice.isEnabled()
+
+
+def test_audition_completed_worker_before_stop_does_not_play(editor, engine, audition):
+    d = prepare(editor, engine)
+    click(d, "playVoice", wait=False)
+    assert d.job.wait(5000)
+    assert d.job.result == engine.wav  # Worker done, GUI slot for finished not yet consumed.
+    d.stop_preview()
+    wait_until(lambda: d.job is None)
+    assert not audition and d.preview is None and d.play_voice.isEnabled()

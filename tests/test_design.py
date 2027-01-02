@@ -54,7 +54,7 @@ def test_toolbars_reflow_without_clipping_and_edit_at_small_width(app, monkeypat
         "openProject",
         "save",
         "saveAs",
-        "demo",
+        "autoGenerate",
         "exportVideo",
         "importMedia",
         "home",
